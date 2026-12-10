@@ -611,6 +611,10 @@ tbody tr:hover td { background: #fbfcfb; }
 .bulk-tunnel-list-empty { flex: 1; display: flex; align-items: center; justify-content: center; padding: 20px; color: var(--muted); font-size: 10px; text-align: center; }
 .bulk-filter-bar { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
 .bulk-filter-bar .bulk-filter-grid { flex: 1; }
+.clone-variables-option { display: flex; align-items: center; gap: 8px; color: #445047; font-size: 11px; font-weight: 600; cursor: pointer; }
+.clone-variables-option input { width: 15px; height: 15px; margin: 0; accent-color: var(--green); cursor: pointer; }
+.clone-variables-option-empty { color: var(--muted); cursor: default; }
+.clone-variables-option-empty input { cursor: default; }
 .bulk-filter-apply-selected { display: flex; align-items: center; gap: 7px; padding-bottom: 9px; color: var(--muted); font-size: 10px; font-weight: 700; white-space: nowrap; cursor: pointer; }
 .bulk-filter-apply-selected input { width: 15px; height: 15px; margin: 0; accent-color: var(--green); cursor: pointer; }
 .bulk-execution-detail > header { padding: 14px 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); }
