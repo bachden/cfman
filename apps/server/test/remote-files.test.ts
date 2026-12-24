@@ -324,12 +324,14 @@ test("a machine that hangs up as soon as it has every byte is not a failure", as
 });
 
 test("the upload command from the MCP tool gets a large file past a proxy that limits and drops requests", async () => {
-  const enabled = await call("PATCH", "/api/settings/mcp", { enabled: true });
-  assert.equal(enabled.status, 200, JSON.stringify(enabled.body));
+  // Enabling shows the token only the first time, and the schema outlives a run.
+  await call("PATCH", "/api/settings/mcp", { enabled: true });
+  const issued = await call("POST", "/api/settings/mcp/rotate");
+  assert.equal(issued.status, 200, JSON.stringify(issued.body));
   const tool = async (name: string, args: Record<string, unknown>): Promise<any> => {
     const response = await realFetch(`${origin}/mcp`, {
       method: "POST",
-      headers: { authorization: `Bearer ${enabled.body.token}`, "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25" },
+      headers: { authorization: `Bearer ${issued.body.token}`, "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })
     });
     const { result } = await response.json() as any;

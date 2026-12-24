@@ -12,6 +12,9 @@ const MAX_CHUNK = 64 * 1024 * 1024;
 // Attempts, about a second apart at the least, without one new byte arriving.
 const MAX_ATTEMPTS = 40;
 
+// dd reads whole megabytes, so a request that resumes in the middle of one
+// first sends just the rest of it. Cutting everything with tail would work at
+// any offset, but the one macOS ships is a hundred times slower.
 const SH = `sh -s -- '${FILE_PLACEHOLDER}' <<'CFMAN_UPLOAD'
 F=$1; U='__URL__'; S=__SIZE__; O=0; N=0; C=${FIRST_CHUNK}; M=${MAX_CHUNK}
 [ -f "$F" ] || { echo "No such file: $F" >&2; exit 1; }
@@ -20,8 +23,13 @@ state() { curl -sS -m 30 -w '\\n%{http_code}' "$U"; }
 code() { printf '%s\\n' "$R" | tail -n 1; }
 while :; do
   T=$(date +%s); L=$((S - O)); [ $L -le $C ] || L=$C
+  A=$((O % 1048576)); if [ $A -gt 0 ] && [ $L -gt $((1048576 - A)) ]; then L=$((1048576 - A)); fi
+  part() {
+    if [ $A -gt 0 ]; then tail -c +$((O + 1)) "$F" 2>/dev/null | head -c $L
+    else dd if="$F" bs=1048576 skip=$((O / 1048576)) count=$(((L + 1048575) / 1048576)) 2>/dev/null; fi
+  }
   if [ $L -gt 0 ]; then
-    R=$(tail -c +$((O + 1)) "$F" 2>/dev/null | head -c $L | curl -sS -m 600 -X PUT -H 'Content-Type: application/octet-stream' --data-binary @- -w '\\n%{http_code}' "$U/content?offset=$O")
+    R=$(part | curl -sS -m 600 -X PUT -H 'Content-Type: application/octet-stream' --data-binary @- -w '\\n%{http_code}' "$U/content?offset=$O")
   else sleep 1; R=$(state); fi
   K=$(code); E=$(($(date +%s) - T))
   if [ "$K" = 200 ]; then
@@ -32,6 +40,7 @@ while :; do
     case $K in 404|410) printf '%s\\n' "$R" >&2; exit 1;; esac
   fi
   [ $M -ge ${MIN_CHUNK} ] || M=${MIN_CHUNK}; [ $C -ge ${MIN_CHUNK} ] || C=${MIN_CHUNK}; [ $C -le $M ] || C=$M
+  C=$((C / 1048576 * 1048576))
   case $R in *'"done":true'*) printf '%s\\n' "$R" | head -n 1; exit 0;; esac
   P=$(printf '%s\\n' "$R" | sed -n 's/.*"received":\\([0-9][0-9]*\\).*/\\1/p' | head -n 1)
   if [ -n "$P" ] && [ "$P" -gt $O ]; then O=$P; N=0; else N=$((N + 1)); fi
