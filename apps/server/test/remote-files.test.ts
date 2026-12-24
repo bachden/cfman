@@ -4,7 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { FastifyInstance } from "fastify";
@@ -105,6 +105,13 @@ async function eventually<T>(read: () => Promise<T | undefined | false>): Promis
   }
   throw new Error("Timed out waiting for the expected state");
 }
+
+test("~ is the home folder of the user the agent runs as", async () => {
+  const listing = await call("GET", `/api/tunnels/${tunnelId}/remote-files?path=~`);
+  assert.equal(listing.status, 200, JSON.stringify(listing.body));
+  assert.equal(listing.body.path, userInfo().homedir);
+  assert.equal((await call("GET", `/api/tunnels/${tunnelId}/remote-files`)).body.path, "/");
+});
 
 test("a folder on the machine is listed, and needs a signed-in operator", async () => {
   const folder = join(machine, "listing");

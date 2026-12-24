@@ -11,6 +11,9 @@ export type MachineJob = {
   // URL this one operation is reported and streamed to. It contains the
   // operation's own single-use token and is the machine's only credential.
   base: string;
+  // For a listing, "" is the top (/ or the drives) and "~" the home folder of
+  // the user the agent runs as. On Windows that is SYSTEM's, which nobody
+  // wants to browse, so there "~" is the drives too.
   path?: string;
   folder?: string;
   name?: string;
@@ -28,7 +31,7 @@ const FIRST_CHUNK = 4 * 1024 * 1024;
 // How long a side keeps retrying without a single new byte getting through.
 const STALL_SECONDS = 150;
 
-const PYTHON_COMMON = `import base64, json, os, stat, sys, time, urllib.error, urllib.request
+const PYTHON_COMMON = `import base64, json, os, pwd, stat, sys, time, urllib.error, urllib.request
 JOB = json.loads(base64.b64decode("__JOB__").decode("utf-8"))
 
 def call(method, suffix, data=None, headers=None, timeout=60):
@@ -59,8 +62,16 @@ def describe(error):
 `;
 
 const PYTHON_LIST = `
+def home():
+    # From the user database: a service is often started without HOME.
+    try:
+        path = pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        path = os.environ.get("HOME", "/")
+    return path if os.path.isabs(path) and os.path.isdir(path) else "/"
+
 def listing():
-    path = JOB["path"] or "/"
+    path = home() if JOB["path"] == "~" else JOB["path"] or "/"
     if not os.path.isabs(path):
         raise ValueError("The path must be absolute")
     path = os.path.normpath(path)
@@ -300,6 +311,7 @@ try {
   $entries = New-Object Collections.ArrayList
   $truncated = $false
   $path = [string]$job.path
+  if ($path -eq '~') { $path = '' }
   $parent = $null
   if (-not $path) {
     foreach ($drive in [IO.DriveInfo]::GetDrives()) {

@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUp, CornerDownLeft, Download, Eye, File as FileIcon, Folder, RefreshCw, Search, Upload } from "lucide-react";
+import { ArrowUp, CornerDownLeft, Download, Eye, File as FileIcon, Folder, House, RefreshCw, Search, Upload } from "lucide-react";
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import { toast } from "sonner";
 import { ApiError } from "../api";
@@ -10,6 +10,10 @@ import { CopyButton } from "./CopyButton";
 import { Modal } from "./Modal";
 import { RemoteFilePreview } from "./RemoteFilePreview";
 import { SendFilesDialog } from "./SendFilesDialog";
+
+// Resolved by the machine: the home folder of the user its agent runs as, or
+// the drive list on Windows.
+const HOME = "~";
 
 type Outgoing = {
   name: string;
@@ -26,8 +30,8 @@ function errorText(error: unknown, fallback: string): string {
 
 export function FileTransferPanel({ tunnel }: { tunnel: Tunnel }) {
   const queryClient = useQueryClient();
-  const [path, setPath] = useState("");
-  const [pathInput, setPathInput] = useState("");
+  const [path, setPath] = useState(HOME);
+  const [pathInput, setPathInput] = useState(HOME);
   const [search, setSearch] = useState("");
   const [showHidden, setShowHidden] = useState(false);
   const [dropActive, setDropActive] = useState(false);
@@ -145,6 +149,7 @@ export function FileTransferPanel({ tunnel }: { tunnel: Tunnel }) {
       onStorage={(entries) => { setSending(false); chooseFiles(entries.map(fromStorage)); }}
     />}
     <div className="toolbar remote-file-toolbar">
+      <button className="icon-button" type="button" title={separator === "/" ? "Home folder" : "All drives"} aria-label={separator === "/" ? "Home folder" : "All drives"} onClick={() => navigate(HOME)}><House size={15} /></button>
       <button className="icon-button" type="button" title="Parent folder" aria-label="Parent folder" disabled={!data || data.parent === null} onClick={() => navigate(data?.parent ?? "")}><ArrowUp size={15} /></button>
       <form className="remote-file-path" onSubmit={(event) => { event.preventDefault(); navigate(pathInput.trim()); }}>
         <input value={pathInput} onChange={(event) => setPathInput(event.target.value)} aria-label="Folder path on the machine" placeholder="All drives" spellCheck={false} />
