@@ -6,6 +6,7 @@ import { z } from "zod";
 import { automationScriptToolDescription } from "../lib/automation/context.js";
 import { FILE_HELPER_DOCS } from "../lib/storage/script-helpers.js";
 import { FILE_STORAGE_SCRIPT_VARIABLES } from "../lib/storage/index.js";
+import { DEFAULT_UPLOAD_URL_SECONDS, MAX_UPLOAD_URL_SECONDS } from "../lib/storage/upload-urls.js";
 import { argumentBindingsSchema, executionVariablesSchema, scriptArgumentsSchema } from "../lib/execution-variables.js";
 import { requireMcpAuth } from "../lib/auth.js";
 
@@ -327,12 +328,17 @@ function createMcpServer(app: FastifyInstance, token: string): McpServer {
     path: z.string().min(1).max(2000),
     encoding: z.enum(["utf8", "base64"]).default("utf8").describe("utf8 for text, base64 for anything binary")
   }, (args) => callApi(app, token, "GET", `/api/files/data?${new URLSearchParams({ path: args.path, encoding: args.encoding })}`));
-  registerApiTool(server, app, token, "cfman_write_file", "Write one file into the file store, creating the folders above it and replacing whatever was there. Capped at 8 MB.", {
+  registerApiTool(server, app, token, "cfman_write_file", "Write one short text file into the file store from content given inline, creating the folders above it and replacing whatever was there. The whole request has to stay under 1 MB. For a file that already exists on disk, or anything binary, use cfman_create_upload_url instead: the bytes then never pass through a tool argument.", {
     path: z.string().min(1).max(2000),
     content: z.string().max(12_000_000),
     encoding: z.enum(["utf8", "base64"]).default("utf8"),
     contentType: z.string().trim().max(200).optional().describe("Defaults to the type implied by the file extension")
   }, (args) => callApi(app, token, "POST", "/api/files/data", args));
+  registerApiTool(server, app, token, "cfman_create_upload_url", "Get a temporary URL for uploading files over plain HTTP into one folder of the file store. PUT the raw bytes to uploadUrl with the file name appended; `curl --fail-with-body -T ./report.pdf \"<uploadUrl>\"` appends it by itself, because the URL ends in a slash. No auth header is needed. The same URL takes any number of files, including into subfolders (<uploadUrl>sub/name.txt), until expiresAt. The response carries the stored path, size, and sha256. Files up to maxUploadBytes are accepted, though a proxy in front of cfman can impose a lower limit (Cloudflare: 100 MB on Free and Pro). Anyone holding the URL can upload with it, so do not log or share it.", {
+    folder: z.string().min(1).max(2000).describe("Destination folder relative to the storage root, e.g. \"artifacts/installers\". Created on first upload if it does not exist; the storage root itself is not accepted"),
+    overwrite: z.boolean().default(false).describe("Whether an upload may replace an existing file; otherwise it is refused with 409"),
+    expiresInSeconds: z.number().int().min(60).max(MAX_UPLOAD_URL_SECONDS).default(DEFAULT_UPLOAD_URL_SECONDS).describe("Lifetime of the URL, one hour by default and 24 hours at most")
+  }, (args) => callApi(app, token, "POST", "/api/files/upload-urls", args));
   registerApiTool(server, app, token, "cfman_create_folder", "Create a folder, and every folder above it, in the file store.", {
     path: z.string().min(1).max(2000)
   }, (args) => callApi(app, token, "POST", "/api/files/folders", args));

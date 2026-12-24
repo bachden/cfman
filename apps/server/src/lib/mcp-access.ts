@@ -28,6 +28,12 @@ export async function getMcpAccessSetting(executor: QueryExecutor = pool): Promi
   return result.rows[0] ?? { enabled: false, tokenHint: null, rotatedAt: null, lastUsedAt: null };
 }
 
+// An upload URL works without the MCP token it was requested with, so it has to
+// be withdrawn along with that token.
+async function revokeUploadUrls(executor: QueryExecutor): Promise<void> {
+  await executor.query("DELETE FROM file_upload_urls");
+}
+
 export async function setMcpEnabled(
   enabled: boolean,
   userId: string,
@@ -55,6 +61,7 @@ export async function setMcpEnabled(
        updated_at = now()`,
     [enabled, tokenHash, hint, userId]
   );
+  if (!enabled) await revokeUploadUrls(executor);
   return { setting: await getMcpAccessSetting(executor), ...(token ? { token } : {}) };
 }
 
@@ -76,6 +83,7 @@ export async function rotateMcpToken(
        updated_at = now()`,
     [hashToken(token), tokenHint(token), userId]
   );
+  await revokeUploadUrls(executor);
   return { setting: await getMcpAccessSetting(executor), token };
 }
 

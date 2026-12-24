@@ -270,6 +270,14 @@ The server exposes read and write tools for dashboard data, account pools, zones
 
 Every tool result contains both human-readable JSON and `structuredContent`. The structured payload includes the original response under `data` and a `references` array containing every `id` and `*Id` found in the tool input or response. Agents can therefore carry exact account, zone, tunnel, publication, route, enrollment, script, version, and execution identifiers into subsequent calls without matching display names.
 
+To upload a file, an agent calls `cfman_create_upload_url` with a destination folder and sends the bytes straight to the returned URL over HTTP, so they never pass through an MCP message:
+
+```bash
+curl --fail-with-body -T ./report.pdf "https://cfman.example.com/api/public/uploads/<token>/"
+```
+
+The URL accepts any number of files into that folder and its subfolders until it expires (one hour by default, 24 hours at most), and refuses to replace an existing file unless it was created with `overwrite`. The upload limit in **Settings** applies; Cloudflare also caps a proxied request body, at 100 MB on the Free and Pro plans. Rotating the MCP token or disabling the MCP server revokes every outstanding upload URL.
+
 MCP bearer tokens have full administrator access. Rotating a token immediately invalidates the old value, and disabling the MCP server rejects all MCP requests. Keep the token in a secret store or environment variable, never in source control or agent prompts that may be retained externally.
 
 ## Local control-plane tunnel

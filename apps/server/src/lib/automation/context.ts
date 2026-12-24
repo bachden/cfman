@@ -252,7 +252,7 @@ export const AUTOMATION_CONTEXT_METHODS: AutomationContextMethodDoc[] = [
   {
     name: "writeFile",
     declaration: "writeFile(path: string, content: string, options?: { encoding?: CfmanFileEncoding; contentType?: string }): Promise<{ file: CfmanFileStat }>",
-    description: "Writes one file into the file store, creating the folders above it and replacing whatever was there. Capped at 8 MB; the content type is inferred from the extension unless given."
+    description: "Writes one file into the file store, creating the folders above it and replacing whatever was there. Capped at 8 MB, or at the upload limit in Settings when that is lower; the content type is inferred from the extension unless given."
   },
   {
     name: "createFolder",

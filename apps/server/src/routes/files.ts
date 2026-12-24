@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import type { Readable } from "node:stream";
+import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { writeAudit } from "../lib/audit.js";
@@ -9,6 +9,7 @@ import { decryptSecret } from "../lib/security.js";
 import { fileStorageInfo, fileStorageSettings, getMaxUploadBytes, tunnelUploadRootById } from "../lib/storage/index.js";
 import {
   createFolder,
+  enforceWriteRoot,
   listFolder,
   movePath,
   openFile,
@@ -19,7 +20,9 @@ import {
   writeFileInline,
   writeSpooledUpload
 } from "../lib/storage/operations.js";
+import { joinStoragePath } from "../lib/storage/paths.js";
 import { StorageError } from "../lib/storage/types.js";
+import { createUploadUrl, DEFAULT_UPLOAD_URL_SECONDS, findUploadGrant, MAX_UPLOAD_URL_SECONDS } from "../lib/storage/upload-urls.js";
 
 const AGENT_TOKEN_HEADER = "x-cloudflare-man-agent-token";
 
@@ -36,6 +39,12 @@ const inlineWriteBody = z.object({
   encoding: z.enum(["utf8", "base64"]).default("utf8"),
   contentType: z.string().trim().max(200).optional()
 });
+const uploadUrlBody = z.object({
+  folder: z.string().min(1).max(2000),
+  overwrite: z.boolean().default(false),
+  expiresInSeconds: z.number().int().min(60).max(MAX_UPLOAD_URL_SECONDS).default(DEFAULT_UPLOAD_URL_SECONDS)
+});
+const uploadParams = z.object({ token: z.string(), "*": z.string() });
 const tunnelParams = z.object({ tunnelId: z.string().uuid() });
 
 // A file name can be anything the path rules allow, including characters no
@@ -63,6 +72,11 @@ function assertUploadSize(request: FastifyRequest, maxBytes: number): void {
   if (Number.isFinite(declared) && declared > maxBytes) {
     throw new StorageError(`Upload exceeds the ${Math.floor(maxBytes / (1024 * 1024))} MB limit`, 413);
   }
+}
+
+// Fastify leaves the body unset for an empty file.
+function uploadBody(request: FastifyRequest): Readable {
+  return (request.body as Readable | null | undefined) ?? Readable.from([]);
 }
 
 function requestContentType(request: FastifyRequest): string | undefined {
@@ -93,11 +107,9 @@ async function authenticateTunnelAgent(request: FastifyRequest, reply: FastifyRe
 }
 
 export async function fileRoutes(app: FastifyInstance): Promise<void> {
-  // Encapsulated so the catch-all body parser below applies to these routes
-  // only: an upload arrives with the file's own content type and has to reach
-  // the handler as an unread stream, while every other route in the app keeps
-  // Fastify's default parsing.
   await app.register(async (instance) => {
+    // A client may label even a bodyless DELETE with a content type Fastify
+    // has no parser for, which would otherwise be refused with a 415.
     instance.addContentTypeParser("*", (_request, payload, done) => done(null, payload));
 
     instance.get("/api/files", { preHandler: requireAuth }, async (request) => {
@@ -122,27 +134,6 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
       return { file: await readFileInline(query.path, query.encoding) };
     });
 
-    instance.put("/api/files/content", { preHandler: requireAuth }, async (request, reply) => {
-      const query = requiredPathQuery.parse(request.query);
-      const maxBytes = await getMaxUploadBytes();
-      assertUploadSize(request, maxBytes);
-      const upload = await spoolUpload(request.body as Readable, maxBytes);
-      try {
-        const file = await writeSpooledUpload(query.path, upload, { contentType: requestContentType(request) });
-        await writeAudit({
-          actorUserId: request.authUser!.id,
-          action: "file_storage.file_written",
-          entityType: "file",
-          entityId: file.path,
-          details: { driver: fileStorageInfo().driver, size: file.size, contentType: file.contentType, via: "web" },
-          ipAddress: request.ip
-        });
-        return reply.code(201).send({ file });
-      } finally {
-        await upload.cleanup();
-      }
-    });
-
     instance.post("/api/files/data", { preHandler: requireAuth }, async (request, reply) => {
       const body = inlineWriteBody.parse(request.body);
       const file = await writeFileInline(body.path, body.content, { encoding: body.encoding, contentType: body.contentType });
@@ -155,6 +146,20 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
         ipAddress: request.ip
       });
       return reply.code(201).send({ file });
+    });
+
+    instance.post("/api/files/upload-urls", { preHandler: requireAuth }, async (request, reply) => {
+      const body = uploadUrlBody.parse(request.body);
+      const created = await createUploadUrl({ ...body, userId: request.authUser!.id });
+      await writeAudit({
+        actorUserId: request.authUser!.id,
+        action: "file_storage.upload_url_created",
+        entityType: "folder",
+        entityId: created.folder,
+        details: { overwrite: created.overwrite, expiresAt: created.expiresAt },
+        ipAddress: request.ip
+      });
+      return reply.code(201).send({ ...created, maxUploadBytes: await getMaxUploadBytes() });
     });
 
     instance.post("/api/files/folders", { preHandler: requireAuth }, async (request, reply) => {
@@ -230,31 +235,6 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
       return sendFile(reply, await openFile(query.path), false);
     });
 
-    instance.put("/api/public/tunnels/:tunnelId/files/content", {
-      config: { rateLimit: { max: 120, timeWindow: "1 minute" } }
-    }, async (request, reply) => {
-      const tunnelId = await authenticateTunnelAgent(request, reply);
-      if (!tunnelId) return reply;
-      const query = requiredPathQuery.parse(request.query);
-      const maxBytes = await getMaxUploadBytes();
-      assertUploadSize(request, maxBytes);
-      const writeRoot = await tunnelUploadRootById(tunnelId);
-      const upload = await spoolUpload(request.body as Readable, maxBytes);
-      try {
-        const file = await writeSpooledUpload(query.path, upload, { contentType: requestContentType(request), writeRoot });
-        await writeAudit({
-          action: "file_storage.file_written",
-          entityType: "file",
-          entityId: file.path,
-          details: { driver: fileStorageInfo().driver, size: file.size, contentType: file.contentType, via: "tunnel", tunnelId },
-          ipAddress: request.ip
-        });
-        return reply.code(201).send({ file, uploadRoot: writeRoot });
-      } finally {
-        await upload.cleanup();
-      }
-    });
-
     instance.delete("/api/public/tunnels/:tunnelId/files/content", {
       config: { rateLimit: { max: 120, timeWindow: "1 minute" } }
     }, async (request, reply) => {
@@ -271,6 +251,96 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
         ipAddress: request.ip
       });
       return { success: true, ...removed, uploadRoot: writeRoot };
+    });
+  });
+
+  // Every route that takes a file as its raw body. In a scope of its own
+  // because an upload arrives with the file's own content type and has to
+  // reach the handler as an unread stream. The built-in JSON and text parsers
+  // are removed, not just backed by a catch-all, since they would win over it:
+  // a .json or .txt would be stored re-parsed, and capped at Fastify's default
+  // body limit instead of the operator's upload limit.
+  await app.register(async (instance) => {
+    instance.removeAllContentTypeParsers();
+    instance.addContentTypeParser("*", (_request, payload, done) => done(null, payload));
+
+    instance.put("/api/files/content", { preHandler: requireAuth }, async (request, reply) => {
+      const query = requiredPathQuery.parse(request.query);
+      const maxBytes = await getMaxUploadBytes();
+      assertUploadSize(request, maxBytes);
+      const upload = await spoolUpload(uploadBody(request), maxBytes);
+      try {
+        const file = await writeSpooledUpload(query.path, upload, { contentType: requestContentType(request) });
+        await writeAudit({
+          actorUserId: request.authUser!.id,
+          action: "file_storage.file_written",
+          entityType: "file",
+          entityId: file.path,
+          details: { driver: fileStorageInfo().driver, size: file.size, contentType: file.contentType, via: "web" },
+          ipAddress: request.ip
+        });
+        return reply.code(201).send({ file });
+      } finally {
+        await upload.cleanup();
+      }
+    });
+
+    instance.put("/api/public/tunnels/:tunnelId/files/content", {
+      config: { rateLimit: { max: 120, timeWindow: "1 minute" } }
+    }, async (request, reply) => {
+      const tunnelId = await authenticateTunnelAgent(request, reply);
+      if (!tunnelId) return reply;
+      const query = requiredPathQuery.parse(request.query);
+      const maxBytes = await getMaxUploadBytes();
+      assertUploadSize(request, maxBytes);
+      const writeRoot = await tunnelUploadRootById(tunnelId);
+      const upload = await spoolUpload(uploadBody(request), maxBytes);
+      try {
+        const file = await writeSpooledUpload(query.path, upload, { contentType: requestContentType(request), writeRoot });
+        await writeAudit({
+          action: "file_storage.file_written",
+          entityType: "file",
+          entityId: file.path,
+          details: { driver: fileStorageInfo().driver, size: file.size, contentType: file.contentType, via: "tunnel", tunnelId },
+          ipAddress: request.ip
+        });
+        return reply.code(201).send({ file, uploadRoot: writeRoot });
+      } finally {
+        await upload.cleanup();
+      }
+    });
+
+    // Where an upload URL points.
+    instance.put("/api/public/uploads/:token/*", {
+      config: { rateLimit: { max: 300, timeWindow: "1 minute" } }
+    }, async (request, reply) => {
+      const { token, "*": name } = uploadParams.parse(request.params);
+      const grant = await findUploadGrant(token);
+      if (!grant) return reply.code(401).send({ error: "This upload URL is invalid or has expired" });
+      if (!joinStoragePath(name)) throw new StorageError("Append the file name to the upload URL", 400);
+      const path = enforceWriteRoot(joinStoragePath(grant.folder, name), grant.folder);
+      const maxBytes = await getMaxUploadBytes();
+      assertUploadSize(request, maxBytes);
+      if (!grant.overwrite && await statPath(path)) {
+        throw new StorageError(`${path} already exists; replacing it needs an upload URL created with overwrite`, 409);
+      }
+      const upload = await spoolUpload(uploadBody(request), maxBytes);
+      try {
+        // The type comes from the extension: command-line clients declare a
+        // form type for any file they send, or nothing at all.
+        const file = await writeSpooledUpload(path, upload, { writeRoot: grant.folder });
+        await writeAudit({
+          actorUserId: grant.createdBy,
+          action: "file_storage.file_written",
+          entityType: "file",
+          entityId: file.path,
+          details: { driver: fileStorageInfo().driver, size: file.size, contentType: file.contentType, via: "upload_url" },
+          ipAddress: request.ip
+        });
+        return reply.code(201).send({ file: { ...file, sha256: upload.sha256 } });
+      } finally {
+        await upload.cleanup();
+      }
     });
   });
 }

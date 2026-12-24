@@ -310,6 +310,11 @@ test("the upload limit is an operator setting, applied to the webapp and to a ma
   });
   assert.equal(refusedFromMachine.statusCode, 413, refusedFromMachine.body);
 
+  // Nor is content written inline: cfman.writeFile in a rule script and the
+  // JSON endpoint behind cfman_write_file both go through this function.
+  const { writeFileInline } = await import("../src/lib/storage/operations.js");
+  await assert.rejects(() => writeFileInline("limits/too-big.txt", tooBig.toString()), /exceeds the 1 MB limit/);
+
   const accepted = await app.inject({
     method: "PUT",
     url: "/api/files/content?path=limits/small.bin",
@@ -328,6 +333,94 @@ test("the upload limit is an operator setting, applied to the webapp and to a ma
 
   await app.inject({ method: "DELETE", url: "/api/files?path=limits&recursive=true", headers: session() });
   await app.inject({ method: "PUT", url: "/api/settings/file-storage", headers: session(), payload: { maxUploadMb: 512 } });
+});
+
+test("a JSON or text file is stored byte for byte, up to the settings limit and not a smaller one", async () => {
+  const files: Array<[string, string, Buffer]> = [
+    ["data.json", "application/json", Buffer.from('{ "a": 1 }\n')],
+    ["list.json", "application/json", Buffer.from('["x","y"]')],
+    ["big.txt", "text/plain", Buffer.alloc(2 * 1024 * 1024, 0x61)],
+    ["empty.txt", "text/plain", Buffer.alloc(0)]
+  ];
+  const root = "uploads/ideaLAB/ldap/raw";
+  for (const [name, type, payload] of files) {
+    for (const [url, headers] of [
+      ["/api/files/content", session({ "content-type": type })],
+      [`/api/public/tunnels/${tunnelId}/files/content`, agent({ "content-type": type })]
+    ] as const) {
+      const upload = await app.inject({ method: "PUT", url: `${url}?path=${root}/${name}`, headers, payload });
+      assert.equal(upload.statusCode, 201, `${url} ${name}: ${upload.body}`);
+      const stored = await app.inject({ method: "GET", url: `/api/files/content?path=${root}/${name}`, headers: session() });
+      assert.ok(stored.rawPayload.equals(payload), `${url} ${name} was altered`);
+    }
+  }
+});
+
+async function uploadUrl(payload: Record<string, unknown>): Promise<string> {
+  const created = await app.inject({ method: "POST", url: "/api/files/upload-urls", headers: session(), payload });
+  assert.equal(created.statusCode, 201, created.body);
+  return new URL(created.json().uploadUrl).pathname;
+}
+
+test("an upload URL takes any file into its folder, byte for byte and without credentials", async () => {
+  const url = await uploadUrl({ folder: "incoming/build" });
+  const files: Array<[string, string, Buffer]> = [
+    ["data.json", "application/json", Buffer.from('{ "a": 1 }\n')],
+    ["list.json", "application/json", Buffer.from('["x","y"]')],
+    ["big.txt", "text/plain", Buffer.alloc(2 * 1024 * 1024, 0x61)],
+    ["sub/app.bin", "application/x-www-form-urlencoded", Buffer.from([0, 255, 10, 13, 128])],
+    ["empty.txt", "text/plain", Buffer.alloc(0)],
+    ["báo cáo.txt", "", Buffer.from("xin chào")]
+  ];
+  for (const [name, type, payload] of files) {
+    const upload = await app.inject({ method: "PUT", url: url + encodeURI(name), headers: { host, ...(type ? { "content-type": type } : {}) }, payload });
+    assert.equal(upload.statusCode, 201, `${name}: ${upload.body}`);
+    assert.equal(upload.json().file.path, `incoming/build/${name}`);
+    const stored = await app.inject({ method: "GET", url: `/api/files/content?path=${encodeURIComponent(`incoming/build/${name}`)}`, headers: session() });
+    assert.ok(stored.rawPayload.equals(payload), `${name} was altered`);
+  }
+  const audit = await pool.query("SELECT actor_user_id, details FROM audit_logs WHERE entity_id = 'incoming/build/data.json'");
+  assert.equal(audit.rows[0].details.via, "upload_url");
+  assert.ok(audit.rows[0].actor_user_id);
+});
+
+test("an upload URL cannot leave its folder, and replaces a file only when created to", async () => {
+  const put = (url: string) => app.inject({ method: "PUT", url, headers: { host }, payload: "new" });
+  const url = await uploadUrl({ folder: "incoming/build" });
+  assert.equal((await put(`${url}..%2Fescaped.txt`)).statusCode, 400);
+  assert.equal((await put(url)).statusCode, 400);
+  assert.equal((await put(`${url}data.json`)).statusCode, 409);
+  assert.equal((await put(`${await uploadUrl({ folder: "incoming/build", overwrite: true })}data.json`)).statusCode, 201);
+
+  for (const folder of ["/", "../x"]) {
+    const refused = await app.inject({ method: "POST", url: "/api/files/upload-urls", headers: session(), payload: { folder } });
+    assert.equal(refused.statusCode, 400, `${folder}: ${refused.body}`);
+  }
+  const anonymous = await app.inject({ method: "POST", url: "/api/files/upload-urls", headers: { host }, payload: { folder: "a" } });
+  assert.equal(anonymous.statusCode, 401);
+});
+
+test("an upload URL dies when it expires and when the MCP token is rotated", async () => {
+  const put = (url: string) => app.inject({ method: "PUT", url: `${url}late.txt`, headers: { host }, payload: "late" });
+  assert.equal((await put("/api/public/uploads/not-a-token/")).statusCode, 401);
+
+  const expired = await uploadUrl({ folder: "incoming" });
+  await pool.query("UPDATE file_upload_urls SET expires_at = now() - interval '1 second'");
+  assert.equal((await put(expired)).statusCode, 401);
+
+  const revoked = await uploadUrl({ folder: "incoming" });
+  const rotated = await app.inject({ method: "POST", url: "/api/settings/mcp/rotate", headers: session() });
+  assert.equal(rotated.statusCode, 200, rotated.body);
+  assert.equal((await put(revoked)).statusCode, 401);
+});
+
+test("the settings upload limit applies to an upload URL", async () => {
+  const setLimit = (maxUploadMb: number) => app.inject({ method: "PUT", url: "/api/settings/file-storage", headers: session(), payload: { maxUploadMb } });
+  const url = await uploadUrl({ folder: "incoming" });
+  await setLimit(1);
+  const refused = await app.inject({ method: "PUT", url: `${url}too-big.bin`, headers: { host }, payload: Buffer.alloc(2 * 1024 * 1024) });
+  await setLimit(512);
+  assert.equal(refused.statusCode, 413, refused.body);
 });
 
 test("settings report the storage kind and nothing about where it lives", async () => {

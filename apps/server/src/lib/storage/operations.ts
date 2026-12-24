@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform, type Readable } from "node:stream";
-import { fileStorage, MAX_INLINE_READ_BYTES } from "./index.js";
+import { fileStorage, getMaxUploadBytes, MAX_INLINE_READ_BYTES } from "./index.js";
 import {
   contentTypeForPath,
   isPathWithin,
@@ -77,6 +77,12 @@ export async function writeFileInline(
 ): Promise<StorageStat> {
   const path = enforceWriteRoot(requireStoragePath(rawPath), options.writeRoot ?? "");
   const data = Buffer.from(content, options.encoding ?? "utf8");
+  // The operator's upload limit holds however a file gets in; the inline
+  // ceiling only ever narrows it further.
+  const maxUploadBytes = await getMaxUploadBytes();
+  if (data.byteLength > maxUploadBytes) {
+    throw new StorageError(`Content exceeds the ${Math.floor(maxUploadBytes / (1024 * 1024))} MB limit`, 413);
+  }
   if (data.byteLength > MAX_INLINE_READ_BYTES) {
     throw new StorageError(`Content is ${data.byteLength} bytes, which exceeds the ${MAX_INLINE_READ_BYTES} byte limit for writing a file inline`, 413);
   }
