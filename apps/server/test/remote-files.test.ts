@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { request as httpRequest } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -320,5 +320,72 @@ test("a machine that hangs up as soon as it has every byte is not a failure", as
       assert.equal(status, 200, `round ${round}: ${JSON.stringify(body)}`);
       return body.done;
     });
+  }
+});
+
+test("the upload command from the MCP tool gets a large file past a proxy that limits and drops requests", async () => {
+  const enabled = await call("PATCH", "/api/settings/mcp", { enabled: true });
+  assert.equal(enabled.status, 200, JSON.stringify(enabled.body));
+  const tool = async (name: string, args: Record<string, unknown>): Promise<any> => {
+    const response = await realFetch(`${origin}/mcp`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${enabled.body.token}`, "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })
+    });
+    const { result } = await response.json() as any;
+    assert.ok(!result.isError, JSON.stringify(result));
+    return result.structuredContent.data;
+  };
+
+  const limit = 10 * 1024 * 1024;
+  let refused = 0;
+  let accepted = 0;
+  const proxy = createServer((request, response) => {
+    if (Number(request.headers["content-length"] ?? 0) > limit) {
+      refused += 1;
+      request.resume();
+      request.on("end", () => response.writeHead(413).end("<html>too large</html>"));
+      return;
+    }
+    const upstream = httpRequest(`${origin}${request.url}`, { method: request.method, headers: request.headers }, (answer) => {
+      response.writeHead(answer.statusCode!, answer.headers);
+      answer.pipe(response);
+    });
+    upstream.on("error", () => response.destroy());
+    if (request.method === "PUT" && (accepted += 1) === 2) {
+      // Part of this request goes through before the line breaks.
+      let passed = 0;
+      request.on("data", (chunk: Buffer) => { passed += chunk.length; upstream.write(chunk); if (passed > 1_000_000) { upstream.destroy(); request.destroy(); } });
+      return;
+    }
+    request.pipe(upstream);
+  });
+  await new Promise<void>((resolve) => { proxy.listen(0, "127.0.0.1", resolve); });
+  try {
+    const content = randomBytes(33 * 1024 * 1024 + 5);
+    const source = join(storage, "it's large.bin");
+    await writeFile(source, content);
+    const prepared = await tool("cfman_create_remote_upload", { tunnelId, folder: machine, name: "via mcp.bin", size: content.length });
+    const command = prepared.command
+      .replaceAll(origin, `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`)
+      .replace("PATH_TO_FILE", source.replaceAll("'", "'\\''"));
+    const run = await new Promise<{ code: number | null; output: string }>((resolve) => {
+      const child = spawn("/bin/sh", ["-c", command]);
+      let output = "";
+      child.stdout.on("data", (data) => { output += data; });
+      child.stderr.on("data", (data) => { output += data; });
+      child.on("close", (code) => resolve({ code, output }));
+    });
+    assert.equal(run.code, 0, run.output);
+    assert.match(run.output, /"done":true/);
+    assert.ok(refused > 0 && accepted > 3, `${refused} refused, ${accepted} accepted`);
+    assert.equal(sha(await readFile(join(machine, "via mcp.bin"))), sha(content));
+
+    const listing = await tool("cfman_list_remote_files", { tunnelId, path: machine });
+    assert.ok(listing.entries.some((entry: { name: string }) => entry.name === "via mcp.bin"));
+    const fetched = await tool("cfman_create_remote_download", { tunnelId, path: join(machine, "via mcp.bin") });
+    assert.equal(sha(new Uint8Array(await (await realFetch(fetched.url)).arrayBuffer())), sha(content));
+  } finally {
+    proxy.close();
   }
 });

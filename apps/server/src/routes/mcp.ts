@@ -6,6 +6,7 @@ import { z } from "zod";
 import { automationScriptToolDescription } from "../lib/automation/context.js";
 import { FILE_HELPER_DOCS } from "../lib/storage/script-helpers.js";
 import { FILE_STORAGE_SCRIPT_VARIABLES } from "../lib/storage/index.js";
+import { uploadCommand } from "../lib/remote-files/client-commands.js";
 import { DEFAULT_UPLOAD_URL_SECONDS, MAX_UPLOAD_URL_SECONDS } from "../lib/storage/upload-urls.js";
 import { argumentBindingsSchema, executionVariablesSchema, scriptArgumentsSchema } from "../lib/execution-variables.js";
 import { requireMcpAuth } from "../lib/auth.js";
@@ -343,19 +344,21 @@ function createMcpServer(app: FastifyInstance, token: string): McpServer {
     tunnelId: z.string().uuid(),
     path: z.string().max(4000).optional().describe("Absolute folder path on that machine")
   }, (args) => callApi(app, token, "GET", `/api/tunnels/${args.tunnelId}/remote-files?${new URLSearchParams(args.path ? { path: args.path } : {})}`));
-  registerApiTool(server, app, token, "cfman_create_remote_download", "Open one file on the enrolled machine and get a URL that streams it, without storing it in cfman. Fetch it with `curl -fL -o <name> \"<url>\"` within 60 seconds; it needs no auth header, works once, and may be of any size.", {
+  registerApiTool(server, app, token, "cfman_create_remote_download", "Open one file on the enrolled machine and get a URL that streams it, without storing it in cfman. Fetch it with `curl -fL -o <name> \"<url>\"` within 60 seconds; it needs no auth header, works once, and may be of any size: nothing has to be split, the machine sees to that.", {
     tunnelId: z.string().uuid(),
     path: z.string().min(1).max(4000).describe("Absolute file path on that machine")
   }, (args) => callApi(app, token, "POST", `/api/tunnels/${args.tunnelId}/remote-files/downloads`, { path: args.path }));
-  registerApiTool(server, app, token, "cfman_create_remote_upload", "Get a URL that streams one file straight into a folder on the enrolled machine, without storing it in cfman. Start within 60 seconds with `curl --fail-with-body -T <file> \"<url>\"`; no auth header is needed. The file appears under its name only once it is complete. A proxy may cap one request, Cloudflare at 100 MB on the Free and Pro plans: send a larger file as consecutive PUTs, each with ?offset=<bytes sent so far>.", {
+  registerApiTool(server, app, token, "cfman_create_remote_upload", "Send one file of any size from the computer you have a shell on straight into a folder on the enrolled machine, without storing it in cfman. Returns command, a script ready to run in that shell: replace PATH_TO_FILE with the file's path, change nothing else, and run it at once - the transfer expires unless it starts within 60 seconds, in which case call this tool again. The script splits the file into requests a proxy accepts, resumes after a broken one, and prints JSON with done: true and the path on the machine; a non-zero exit or an exception means it failed and says why. Large files take minutes, so allow for that in your shell's own time limit. The file appears under its name only once it is complete. A plain `curl -T <file> \"<url>\"` to the returned url also works, but only below the proxy's limit for one request, 100 MB on Cloudflare's Free and Pro plans. No auth header is needed, so treat both as secret.", {
     tunnelId: z.string().uuid(),
     folder: z.string().min(1).max(4000).describe("Absolute path of an existing folder on that machine"),
     name: z.string().min(1).max(255).describe("File name to create in that folder"),
-    size: z.number().int().min(0).describe("Exact size of the file in bytes"),
-    overwrite: z.boolean().default(false).describe("Whether an existing file of that name may be replaced")
-  }, (args) => {
-    const { tunnelId, ...body } = args;
-    return callApi(app, token, "POST", `/api/tunnels/${tunnelId}/remote-files/uploads`, body);
+    size: z.number().int().min(0).describe("Exact size of the file in bytes; the upload is refused if it differs"),
+    overwrite: z.boolean().default(false).describe("Whether an existing file of that name may be replaced"),
+    shell: z.enum(["sh", "powershell"]).default("sh").describe("The shell the command will run in, on your side rather than the enrolled machine's: sh (needs curl) for Linux and macOS, powershell for Windows")
+  }, async (args) => {
+    const { tunnelId, shell, ...body } = args;
+    const prepared = await callApi(app, token, "POST", `/api/tunnels/${tunnelId}/remote-files/uploads`, body) as { url: string; size: number };
+    return { ...prepared, command: uploadCommand(shell, prepared.url.replace(/\/content$/, ""), prepared.size) };
   });
   registerApiTool(server, app, token, "cfman_send_stored_file", "Stream one file from cfman's file store into a folder on the enrolled machine behind a tunnel. Returns once the machine is ready, while the transfer goes on: GET the returned url, no auth header needed, until done is true. An error there means the transfer failed and says why.", {
     tunnelId: z.string().uuid(),

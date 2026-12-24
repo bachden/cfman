@@ -232,7 +232,7 @@ Files are streamed, not stored: cfman passes one side's request straight into th
 - Access is that of the command agent, `SYSTEM` or root, over the whole disk. A new file on Unix belongs to root; replacing a file keeps its owner and mode.
 - Each transfer is recorded in the audit log with its path, size, and outcome. Browsing is not.
 
-Over MCP: `cfman_list_remote_files`, `cfman_create_remote_download`, `cfman_create_remote_upload`, and `cfman_send_stored_file`. The download and upload tools return a single-use URL for `curl`.
+Over MCP: `cfman_list_remote_files`, `cfman_create_remote_download`, `cfman_create_remote_upload`, and `cfman_send_stored_file`. The download tool returns a single-use URL for `curl`. The upload tool returns a ready-made shell or PowerShell command that splits a large file, backs off when a proxy refuses a request, and resumes after a broken one.
 
 ## Browser RDP
 
