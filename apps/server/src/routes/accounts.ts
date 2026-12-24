@@ -121,8 +121,7 @@ async function synchronizeAccountOnce(id: string): Promise<AccountSyncResult> {
 
   try {
     const client = new CloudflareClient(account.cf_account_id, decryptSecret(account.api_token_encrypted), "live");
-    await client.verifyAccount();
-    const [zones, tunnels] = await Promise.all([client.listZones(), client.listTunnels()]);
+    const [, zones, tunnels] = await Promise.all([client.verifyAccount(), client.listZones(), client.listTunnels()]);
     await withTransaction(async (db) => {
       for (const zone of zones) {
         await db.query(

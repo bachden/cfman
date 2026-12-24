@@ -21,6 +21,7 @@ type TunnelRefreshResponse = {
   success: boolean;
   refreshed: number;
   failed: number;
+  results: Array<{ tunnelId: string; success: boolean; error?: string }>;
 };
 
 export function TunnelsPage() {
@@ -51,9 +52,18 @@ export function TunnelsPage() {
   });
   const { data: settingsData } = useQuery({ queryKey: ["settings"], queryFn: () => api.get<{ settings: AppSettings }>("/api/settings") });
   const tenantCodeOptions = useMemo(() => [{ value: "", label: "Any tenant" }, ...(tenantCodesData?.tenantCodes ?? []).map((code) => ({ value: code, label: code }))], [tenantCodesData]);
+  const invalidateTunnels = (tunnelIds: string[]) => Promise.all([
+    queryClient.invalidateQueries({ queryKey: ["tunnels"] }),
+    ...tunnelIds.map((tunnelId) => queryClient.invalidateQueries({ queryKey: ["tunnel-detail", tunnelId] })),
+    queryClient.invalidateQueries({ queryKey: ["dashboard"] })
+  ]);
   const refreshTunnels = async (tunnelIds: string[]) => {
     try {
-      await api.post<TunnelRefreshResponse>("/api/tunnels/refresh", { tunnelIds });
+      const result = await api.post<TunnelRefreshResponse>("/api/tunnels/refresh", { tunnelIds, scope: "status" });
+      if (result.failed > 0) {
+        const reason = result.results.find((item) => item.error)?.error;
+        toast.error(`Unable to refresh ${result.failed} tunnel${result.failed === 1 ? "" : "s"}${reason ? `: ${reason}` : ""}`);
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to refresh connectivity status");
     } finally {
@@ -62,12 +72,12 @@ export function TunnelsPage() {
         for (const id of tunnelIds) next.delete(id);
         return next;
       });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["tunnels"] }),
-        ...tunnelIds.map((tunnelId) => queryClient.invalidateQueries({ queryKey: ["tunnel-detail", tunnelId] })),
-        queryClient.invalidateQueries({ queryKey: ["dashboard"] })
-      ]);
+      await invalidateTunnels(tunnelIds);
     }
+    // The list only shows Cloudflare's tunnel status, so probing every published
+    // endpoint continues in the background instead of holding up the refresh.
+    await api.post<TunnelRefreshResponse>("/api/tunnels/refresh", { tunnelIds, scope: "endpoints" }).catch(() => undefined);
+    await invalidateTunnels(tunnelIds);
   };
   const refreshAll = () => {
     const ids = data?.tunnels.map((tunnel) => tunnel.id) ?? [];

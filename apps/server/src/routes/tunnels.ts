@@ -117,7 +117,10 @@ const listQuerySchema = z.object({
 }).superRefine(validateNameFilter);
 
 const refreshTunnelsSchema = z.object({
-  tunnelIds: z.array(z.string().uuid()).min(1).max(100)
+  tunnelIds: z.array(z.string().uuid()).min(1).max(100),
+  // "status" only syncs the tunnel status from Cloudflare, "endpoints" only
+  // probes the published hostnames, which can take many times longer.
+  scope: z.enum(["all", "status", "endpoints"]).default("all")
 });
 
 const commandExecutionListSchema = z.object({
@@ -2068,13 +2071,33 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/api/tunnels/refresh", { preHandler: requireAuth }, async (request) => {
     const body = refreshTunnelsSchema.parse(request.body);
-    const accountIds = await pool.query(
-      "SELECT DISTINCT account_id FROM tunnels WHERE id = ANY($1::uuid[]) AND account_id IS NOT NULL",
-      [body.tunnelIds]
-    );
-    // Tunnel status (online/offline) only ever comes from Cloudflare's own tunnel
-    // list, never from the endpoint reachability checks below.
-    await Promise.all(accountIds.rows.map((row) => synchronizeAccount(row.account_id as string).catch(() => undefined)));
+    if (body.scope !== "endpoints") {
+      const tunnelAccounts = await pool.query(
+        "SELECT id, account_id FROM tunnels WHERE id = ANY($1::uuid[]) AND account_id IS NOT NULL",
+        [body.tunnelIds]
+      );
+      // Tunnel status (online/offline) only ever comes from Cloudflare's own tunnel
+      // list, never from the endpoint reachability checks below.
+      const accountIds = [...new Set(tunnelAccounts.rows.map((row) => row.account_id as string))];
+      const syncs = new Map(await Promise.all(accountIds.map(async (accountId) => [
+        accountId,
+        await synchronizeAccount(accountId).catch((error: unknown) => ({
+          success: false,
+          error: error instanceof Error ? error.message : "Cloudflare sync failed"
+        }))
+      ] as const)));
+      if (body.scope === "status") {
+        const accountByTunnel = new Map(tunnelAccounts.rows.map((row) => [row.id as string, row.account_id as string]));
+        const results = body.tunnelIds.map((tunnelId) => {
+          const accountId = accountByTunnel.get(tunnelId);
+          const sync = accountId ? syncs.get(accountId) : undefined;
+          if (sync?.success) return { tunnelId, success: true };
+          return { tunnelId, success: false, error: sync?.error ?? "Tunnel not found" };
+        });
+        const refreshed = results.filter((result) => result.success).length;
+        return { success: refreshed === results.length, refreshed, failed: results.length - refreshed, results };
+      }
+    }
     const results: Array<{ tunnelId: string; success: boolean; error?: string }> = [];
     let nextIndex = 0;
     const worker = async () => {

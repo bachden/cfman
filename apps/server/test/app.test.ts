@@ -560,6 +560,24 @@ test("paginates and refreshes the visible tunnel list", async () => {
       { success: refresh.json().success, refreshed: refresh.json().refreshed, failed: refresh.json().failed },
       { success: true, refreshed: 1, failed: 0 }
     );
+
+    let probes = 0;
+    globalThis.fetch = async () => {
+      probes += 1;
+      return new Response("ok", { status: 200 });
+    };
+    for (const [scope, probed] of [["status", false], ["endpoints", true]] as const) {
+      probes = 0;
+      const scoped = await app.inject({
+        method: "POST",
+        url: "/api/tunnels/refresh",
+        headers: { cookie: sessionCookie },
+        payload: { tunnelIds: [tunnelId], scope }
+      });
+      assert.equal(scoped.statusCode, 200, scoped.body);
+      assert.deepEqual(scoped.json().results, [{ tunnelId, success: true }]);
+      assert.equal(probes > 0, probed);
+    }
   } finally {
     globalThis.fetch = originalFetch;
   }
