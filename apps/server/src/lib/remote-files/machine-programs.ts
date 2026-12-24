@@ -27,7 +27,7 @@ const FIRST_CHUNK = 4 * 1024 * 1024;
 const STALL_SECONDS = 150;
 
 const PYTHON_COMMON = `import base64, json, os, stat, sys, time, urllib.error, urllib.request
-JOB = json.loads(base64.b64decode("__JOB__").decode("ascii"))
+JOB = json.loads(base64.b64decode("__JOB__").decode("utf-8"))
 
 def call(method, suffix, data=None, headers=None, timeout=60):
     merged = {"User-Agent": "cfman-command-agent/1.0", "Accept": "application/json"}

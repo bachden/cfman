@@ -12,6 +12,7 @@ import {
   relayForClient,
   relayForMachine,
   RemoteFileError,
+  sendStoredFile,
   waitForClient
 } from "../lib/remote-files/relay.js";
 import { contentDisposition } from "./files.js";
@@ -27,6 +28,7 @@ const uploadBody = z.object({
   size: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   overwrite: z.boolean().default(false)
 });
+const storedBody = z.object({ path: z.string().min(1).max(2_000), folder: remotePath.min(1), overwrite: z.boolean().default(false) });
 const offsetQuery = z.object({ offset: z.coerce.number().int().min(0).default(0) });
 const stateQuery = z.object({ wait: z.string().optional() });
 
@@ -66,6 +68,15 @@ export async function remoteFileRoutes(app: FastifyInstance): Promise<void> {
     const relay = await prepareUpload(id, uploadBody.parse(request.body), requester(request));
     const path = `/api/public/remote-files/transfers/${relay.clientToken}`;
     return reply.code(201).send({ name: relay.name, size: relay.size, path, url: `${await getPublicBaseUrl()}${path}/content` });
+  });
+
+  // Nothing to send here: cfman streams the stored file by itself, and the
+  // returned path reports how far it is.
+  app.post("/api/tunnels/:id/remote-files/uploads/from-storage", { preHandler: requireAuth }, async (request, reply) => {
+    const { id } = tunnelParams.parse(request.params);
+    const relay = await sendStoredFile(id, storedBody.parse(request.body), requester(request));
+    const path = `/api/public/remote-files/transfers/${relay.clientToken}`;
+    return reply.code(201).send({ name: relay.name, size: relay.size, path, url: `${await getPublicBaseUrl()}${path}` });
   });
 
   // The operator's end of a transfer.

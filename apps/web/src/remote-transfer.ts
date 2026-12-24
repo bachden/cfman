@@ -103,6 +103,47 @@ export async function uploadRemoteFile(input: {
   }
 }
 
+// The server does the sending; this only follows it.
+export async function sendStoredFile(input: {
+  tunnelId: string;
+  path: string;
+  folder: string;
+  overwrite: boolean;
+  signal: AbortSignal;
+  onProgress: (sent: number) => void;
+}): Promise<string> {
+  const { signal } = input;
+  const prepared = await api.post<PreparedTransfer>(`/api/tunnels/${input.tunnelId}/remote-files/uploads/from-storage`, {
+    path: input.path,
+    folder: input.folder,
+    overwrite: input.overwrite
+  });
+  const cancel = () => { void api.delete(prepared.path).catch(() => undefined); };
+  signal.addEventListener("abort", cancel);
+  try {
+    if (signal.aborted) cancel();
+    let answeredAt = Date.now();
+    for (;;) {
+      signal.throwIfAborted();
+      try {
+        const state = await api.get<TransferState>(prepared.path);
+        answeredAt = Date.now();
+        input.onProgress(state.received);
+        if (state.done) return state.path ?? prepared.name;
+      } catch (error) {
+        signal.throwIfAborted();
+        // A failed poll does not touch the transfer, so only its own verdict
+        // or a long silence ends the wait.
+        if (error instanceof ApiError && [404, 410].includes(error.status)) throw error;
+        if (Date.now() - answeredAt > STALL_MS) throw new Error("Lost contact with cfman; the transfer may still be running");
+      }
+      await pause(1_000);
+    }
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
 // XMLHttpRequest because fetch cannot report how much of a body has gone out.
 function sendSlice(url: string, body: Blob, signal: AbortSignal, onProgress: (sent: number) => void): Promise<TransferState> {
   return new Promise((resolve, reject) => {

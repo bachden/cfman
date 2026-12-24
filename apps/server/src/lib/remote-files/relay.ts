@@ -6,6 +6,7 @@ import { getPublicBaseUrl } from "../app-settings.js";
 import { dispatchUntrackedScript } from "../command-agent.js";
 import { pool } from "../database.js";
 import { createOpaqueToken } from "../security.js";
+import { openFile, statPath } from "../storage/operations.js";
 import { machineScript, type MachineJob } from "./machine-programs.js";
 
 // Files move between an enrolled machine and an operator without being stored
@@ -70,6 +71,8 @@ class Relay {
   name = "";
   clientReady = false;
   listing: RemoteListing | null = null;
+  // Set when the bytes come out of the file store instead of a client.
+  storagePath: string | null = null;
   outcome: Outcome | null = null;
   private busy = false;
   private answered = false;
@@ -229,6 +232,7 @@ class Relay {
       entityId: this.tunnelId,
       details: {
         path: printable(this.remotePath),
+        ...(this.storagePath === null ? {} : { storagePath: this.storagePath }),
         size: this.size,
         transferred: this.received,
         status: outcome.ok ? "succeeded" : "failed",
@@ -308,13 +312,51 @@ export async function prepareDownload(tunnelId: string, path: string, requester:
 export async function prepareUpload(
   tunnelId: string,
   input: { folder: string; name: string; size: number; overwrite: boolean },
-  requester: Requester
+  requester: Requester,
+  storagePath: string | null = null
 ): Promise<Relay> {
   const relay = new Relay("upload", tunnelId, `${input.folder} -> ${input.name}`, requester);
+  relay.storagePath = storagePath;
   relay.size = input.size;
   relay.name = input.name;
   await start(relay, { kind: "receive", ...input });
   return relay;
+}
+
+/**
+ * Sends a file that is already in the file store. cfman reads it itself, so
+ * the bytes never make a detour through the operator's browser. Returns as
+ * soon as the machine is ready; progress and outcome are the relay's state.
+ */
+export async function sendStoredFile(
+  tunnelId: string,
+  input: { path: string; folder: string; overwrite: boolean },
+  requester: Requester
+): Promise<Relay> {
+  const stored = await statPath(input.path);
+  if (!stored) throw new RemoteFileError(404, `${input.path} is not in the file store`);
+  if (stored.kind !== "file") throw new RemoteFileError(400, `${input.path} is a folder; only files can be sent`);
+  const relay = await prepareUpload(
+    tunnelId,
+    { folder: input.folder, name: stored.name, size: stored.size, overwrite: input.overwrite },
+    requester,
+    stored.path
+  );
+  void passStoredFile(relay, stored.path);
+  return relay;
+}
+
+async function passStoredFile(relay: Relay, path: string): Promise<void> {
+  let stream: Readable | null = null;
+  try {
+    stream = (await openFile(path)).stream;
+    await relay.pass(stream, 0);
+    if (relay.received !== relay.size) throw new Error("The stored file changed while it was being sent");
+  } catch (error) {
+    relay.finish({ ok: false, error: error instanceof Error ? error.message : "Unable to read the stored file" });
+  } finally {
+    stream?.destroy();
+  }
 }
 
 export function acceptMachineReport(relay: Relay, body: unknown): void {

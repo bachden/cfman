@@ -357,6 +357,15 @@ function createMcpServer(app: FastifyInstance, token: string): McpServer {
     const { tunnelId, ...body } = args;
     return callApi(app, token, "POST", `/api/tunnels/${tunnelId}/remote-files/uploads`, body);
   });
+  registerApiTool(server, app, token, "cfman_send_stored_file", "Stream one file from cfman's file store into a folder on the enrolled machine behind a tunnel. Returns once the machine is ready, while the transfer goes on: GET the returned url, no auth header needed, until done is true. An error there means the transfer failed and says why.", {
+    tunnelId: z.string().uuid(),
+    path: z.string().min(1).max(2000).describe("File path in the file store, as cfman_list_files gives it"),
+    folder: z.string().min(1).max(4000).describe("Absolute path of an existing folder on that machine"),
+    overwrite: z.boolean().default(false).describe("Whether an existing file of that name may be replaced")
+  }, (args) => {
+    const { tunnelId, ...body } = args;
+    return callApi(app, token, "POST", `/api/tunnels/${tunnelId}/remote-files/uploads/from-storage`, body);
+  });
   registerApiTool(server, app, token, "cfman_create_folder", "Create a folder, and every folder above it, in the file store.", {
     path: z.string().min(1).max(2000)
   }, (args) => callApi(app, token, "POST", "/api/files/folders", args));

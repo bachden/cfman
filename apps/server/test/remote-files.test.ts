@@ -14,6 +14,9 @@ process.env.DATABASE_SCHEMA = "test_remote_files";
 
 // The machine is real here: the script cfman would hand to the command agent
 // is run by /bin/sh, and talks to cfman over HTTP like an enrolled one.
+const storage = await mkdtemp(join(tmpdir(), "cfman-remote-storage-"));
+process.env.FILE_STORAGE_DRIVER = "local";
+process.env.FILE_STORAGE_LOCAL_PATH = storage;
 const machine = await realpath(await mkdtemp(join(tmpdir(), "cfman-machine-")));
 const AGENT_HOST = "agent.remote-files-test.example";
 const realFetch = globalThis.fetch;
@@ -75,6 +78,7 @@ after(async () => {
   await app?.close();
   await pool?.end();
   await rm(machine, { recursive: true, force: true });
+  await rm(storage, { recursive: true, force: true });
 });
 
 const sha = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
@@ -247,4 +251,45 @@ test("a name that would leave the folder, and an unreachable agent, are refused"
   agentOnline = true;
   assert.equal(offline.status, 409);
   assert.match(offline.body.error, /offline/);
+});
+
+test("a stored file is streamed to the machine by cfman itself", async () => {
+  const sendStored = (input: Record<string, unknown>) => call("POST", `/api/tunnels/${tunnelId}/remote-files/uploads/from-storage`, input);
+  const content = randomBytes(12 * 1024 * 1024 + 3);
+  await mkdir(join(storage, "installers"));
+  await writeFile(join(storage, "installers", "bộ cài.bin"), content);
+  await writeFile(join(storage, "nothing"), "");
+  const prepared = await sendStored({ path: "installers/bộ cài.bin", folder: machine });
+  assert.equal(prepared.status, 201, JSON.stringify(prepared.body));
+  assert.equal(prepared.body.size, content.length);
+  const state = await eventually(async () => { const { body } = await call("GET", prepared.body.path); return body.done && body; });
+  assert.equal(state.path, join(machine, "bộ cài.bin"));
+  assert.equal(sha(await readFile(join(machine, "bộ cài.bin"))), sha(content));
+  const audit = await eventually(async () => (await pool.query("SELECT details FROM audit_logs WHERE details->>'storagePath' = 'installers/bộ cài.bin'")).rows[0]);
+  assert.equal(audit.details.status, "succeeded");
+
+  const empty = await sendStored({ path: "nothing", folder: machine });
+  await eventually(async () => (await call("GET", empty.body.path)).body.done);
+  assert.equal((await stat(join(machine, "nothing"))).size, 0);
+
+  const again = await sendStored({ path: "installers/bộ cài.bin", folder: machine });
+  assert.match(again.body.error, /Already exists/);
+  assert.equal((await sendStored({ path: "absent", folder: machine })).status, 404);
+  assert.equal((await sendStored({ path: "installers", folder: machine })).status, 400);
+  assert.equal((await sendStored({ path: "../x", folder: machine })).status, 400);
+});
+
+test("paths with accents work for browsing, downloading and sending", async () => {
+  const folder = join(machine, "Tài liệu");
+  await mkdir(folder);
+  await writeFile(join(folder, "hợp đồng.txt"), "nội dung");
+  const listing = await call("GET", `/api/tunnels/${tunnelId}/remote-files?path=${encodeURIComponent(folder)}`);
+  assert.equal(listing.status, 200, JSON.stringify(listing.body));
+  assert.equal(listing.body.entries.length, 1);
+  const prepared = await download(join(folder, "hợp đồng.txt"));
+  assert.equal(prepared.status, 201, JSON.stringify(prepared.body));
+  assert.equal(await (await realFetch(origin + prepared.body.path)).text(), "nội dung");
+  const sent = await upload({ folder, name: "bản sao.txt", size: 2 });
+  assert.equal((await put(sent.body.path, 0, Buffer.from("ok"))).body.done, true, JSON.stringify(sent.body));
+  assert.equal(await readFile(join(folder, "bản sao.txt"), "utf8"), "ok");
 });

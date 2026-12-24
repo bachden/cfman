@@ -224,14 +224,14 @@ The command agent runs as `SYSTEM` or root because tunnel administration scripts
 
 The **File transfer** tab in a tunnel's details browses the enrolled machine's own disk, downloads a file from it, and sends files into any of its folders. It works through the command agent that is already installed, so existing enrollments need no reinstall.
 
-Files are streamed, not stored: cfman passes one side's request straight into the other side's response and slows the sender to the receiver's pace. A transfer uses bandwidth and a small memory buffer, no disk, and nothing runs between operations. There is no size limit of its own; the upload limit in **Settings** covers the file store only. Use **Files** instead to give one file to several machines, or to a machine that is offline.
+Files are streamed, not stored: cfman passes one side's request straight into the other side's response and slows the sender to the receiver's pace. A transfer uses bandwidth and a small memory buffer, no disk, and nothing runs between operations. **Send files here** takes files from the operator's computer or from the file store; cfman streams a stored file to the machine itself, without a detour through the browser. There is no size limit of its own; the upload limit in **Settings** covers the file store only. Use **Files** instead to give one file to several machines, or to a machine that is offline.
 
 - The machine sends and receives through `/api/public/remote-files` on the public base URL. Files are split into requests of 1 to 64 MB that adapt to the connection, which stays under Cloudflare's 100 MB request limit. An nginx in front needs `client_max_body_size` above 1 MB, and `proxy_request_buffering off` to keep it from spooling requests to its own disk.
 - An interrupted request resumes where it stopped. If the machine drops an upload's stream, or cfman restarts, the transfer has to be started again. A partial upload is never left under the file's name.
 - Access is that of the command agent, `SYSTEM` or root, over the whole disk. A new file on Unix belongs to root; replacing a file keeps its owner and mode.
 - Each transfer is recorded in the audit log with its path, size, and outcome. Browsing is not.
 
-Over MCP: `cfman_list_remote_files`, `cfman_create_remote_download`, and `cfman_create_remote_upload`. The last two return a single-use URL for `curl`.
+Over MCP: `cfman_list_remote_files`, `cfman_create_remote_download`, `cfman_create_remote_upload`, and `cfman_send_stored_file`. The download and upload tools return a single-use URL for `curl`.
 
 ## Browser RDP
 

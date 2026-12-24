@@ -4,10 +4,20 @@ import { useEffect, useRef, useState, type DragEvent } from "react";
 import { toast } from "sonner";
 import { ApiError } from "../api";
 import { formatSize, formatTimestamp } from "../format";
-import { downloadRemoteFile, listRemoteFolder, uploadRemoteFile, type RemoteEntry } from "../remote-transfer";
-import type { Tunnel } from "../types";
+import { downloadRemoteFile, listRemoteFolder, sendStoredFile, uploadRemoteFile, type RemoteEntry } from "../remote-transfer";
+import type { StorageEntry, Tunnel } from "../types";
 import { CopyButton } from "./CopyButton";
 import { Modal } from "./Modal";
+import { SendFilesDialog } from "./SendFilesDialog";
+
+type Outgoing = {
+  name: string;
+  size: number;
+  send: (options: { tunnelId: string; folder: string; overwrite: boolean; signal: AbortSignal; onProgress: (sent: number) => void }) => Promise<string>;
+};
+
+const fromComputer = (file: File): Outgoing => ({ name: file.name, size: file.size, send: (options) => uploadRemoteFile({ ...options, file }) });
+const fromStorage = (entry: StorageEntry): Outgoing => ({ name: entry.name, size: entry.size ?? 0, send: (options) => sendStoredFile({ ...options, path: entry.path }) });
 
 function errorText(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
@@ -20,7 +30,8 @@ export function FileTransferPanel({ tunnel }: { tunnel: Tunnel }) {
   const [search, setSearch] = useState("");
   const [dropActive, setDropActive] = useState(false);
   const [opening, setOpening] = useState<string | null>(null);
-  const [replacing, setReplacing] = useState<{ folder: string; files: File[]; existing: string[] } | null>(null);
+  const [replacing, setReplacing] = useState<{ folder: string; files: Outgoing[]; existing: string[] } | null>(null);
+  const [sending, setSending] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
   // Every listing is a command run on the machine, so a folder already seen
@@ -56,17 +67,16 @@ export function FileTransferPanel({ tunnel }: { tunnel: Tunnel }) {
 
   // Progress lives in a toast, not in this panel, so an upload carries on and
   // stays visible after the drawer is closed.
-  const upload = async (files: File[], destination: string, overwrite: boolean) => {
+  const upload = async (files: Outgoing[], destination: string, overwrite: boolean) => {
     for (const file of files) {
       const controller = new AbortController();
       const id = toast.loading(`Sending ${file.name}...`);
       const cancel = { label: "Cancel", onClick: () => controller.abort() };
       let shown = -1;
       try {
-        const saved = await uploadRemoteFile({
+        const saved = await file.send({
           tunnelId: tunnel.id,
           folder: destination,
-          file,
           overwrite,
           signal: controller.signal,
           onProgress: (sent) => {
@@ -87,7 +97,7 @@ export function FileTransferPanel({ tunnel }: { tunnel: Tunnel }) {
     }
   };
 
-  const chooseFiles = (files: File[]) => {
+  const chooseFiles = (files: Outgoing[]) => {
     if (!files.length || !folder) return;
     const names = new Set((data?.entries ?? []).map((entry) => entry.name));
     const existing = files.map((file) => file.name).filter((name) => names.has(name));
@@ -98,7 +108,7 @@ export function FileTransferPanel({ tunnel }: { tunnel: Tunnel }) {
   const onDrop = (event: DragEvent<HTMLElement>) => {
     event.preventDefault();
     setDropActive(false);
-    chooseFiles([...event.dataTransfer.files]);
+    chooseFiles([...event.dataTransfer.files].map(fromComputer));
   };
 
   const term = search.trim().toLowerCase();
@@ -111,14 +121,22 @@ export function FileTransferPanel({ tunnel }: { tunnel: Tunnel }) {
       <div><h3>File transfer</h3><span>Files on the machine itself, streamed through cfman without being stored</span></div>
       <div className="tunnel-section-heading-actions">
         <button className="button button-secondary" type="button" onClick={() => void refetch()} disabled={isFetching}><RefreshCw size={15} className={isFetching ? "spin-icon" : undefined} />Refresh</button>
-        <button className="button button-primary" type="button" onClick={() => fileInput.current?.click()} disabled={!folder || Boolean(error)}><Upload size={15} />Send files here</button>
+        <button className="button button-primary" type="button" onClick={() => setSending(true)} disabled={!folder || Boolean(error)}><Upload size={15} />Send files here</button>
       </div>
     </header>
     <input ref={fileInput} type="file" multiple className="file-input-hidden" onChange={(event) => {
       const chosen = [...(event.target.files ?? [])];
       event.target.value = "";
-      chooseFiles(chosen);
+      if (!chosen.length) return;
+      setSending(false);
+      chooseFiles(chosen.map(fromComputer));
     }} />
+    {sending && <SendFilesDialog
+      folder={folder}
+      onClose={() => setSending(false)}
+      onComputer={() => fileInput.current?.click()}
+      onStorage={(entries) => { setSending(false); chooseFiles(entries.map(fromStorage)); }}
+    />}
     <div className="toolbar remote-file-toolbar">
       <button className="icon-button" type="button" title="Parent folder" aria-label="Parent folder" disabled={!data || data.parent === null} onClick={() => navigate(data?.parent ?? "")}><ArrowUp size={15} /></button>
       <form className="remote-file-path" onSubmit={(event) => { event.preventDefault(); navigate(pathInput.trim()); }}>

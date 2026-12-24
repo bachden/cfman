@@ -1113,6 +1113,18 @@ tbody tr:hover td { background: #fbfcfb; }
 .remote-file-section .tunnel-section-heading-actions { display: flex; flex-direction: row; flex-wrap: nowrap; gap: 8px; }
 .remote-file-section .tunnel-section-heading-actions .button { width: auto; white-space: nowrap; }
 .remote-file-table { max-height: 60vh; overflow: auto; border: 1px solid var(--line); border-radius: 5px; }
+.send-source-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.send-source-options button { padding: 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; color: var(--ink); text-align: left; background: white; border: 1px solid var(--line-strong); border-radius: 6px; cursor: pointer; }
+.send-source-options button:hover, .send-source-options button:focus-visible { background: var(--green-soft); border-color: var(--green); }
+.send-source-options svg { color: var(--green); }
+.send-source-options strong { font-size: 12px; }
+.send-source-options span { color: var(--muted); font-size: 10px; line-height: 1.5; }
+.storage-picker-list { height: 320px; overflow-y: auto; border: 1px solid var(--line); border-radius: 5px; }
+.storage-picker-row { width: 100%; min-height: 38px; padding: 0 12px; display: flex; align-items: center; gap: 9px; color: var(--ink); text-align: left; background: white; border: 0; border-bottom: 1px solid var(--line); cursor: pointer; font-size: 11px; }
+.storage-picker-row:hover { background: var(--surface-soft); }
+.storage-picker-row input { flex: 0 0 auto; width: auto; margin: 0; }
+.storage-picker-row span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.storage-picker-row small { flex: 0 0 auto; color: var(--muted); font-size: 10px; }
 .file-storage-warning { margin-bottom: 14px; padding: 11px 13px; display: flex; flex-direction: column; gap: 4px; color: #8a2f22; background: var(--red-soft); border: 1px solid #e8b5ae; border-radius: 5px; font-size: 11px; line-height: 1.5; }
 .field-note { color: var(--muted); font-size: 10px; line-height: 1.6; }
 .channel-attachments { display: flex; flex-direction: column; gap: 7px; }
