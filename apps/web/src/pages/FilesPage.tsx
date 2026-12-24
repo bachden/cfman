@@ -22,24 +22,8 @@ import { CopyButton } from "../components/CopyButton";
 import { FieldHelp } from "../components/FieldHelp";
 import { Modal } from "../components/Modal";
 import { PageHeader } from "../components/PageHeader";
+import { formatSize, formatTimestamp } from "../format";
 import type { FolderListing, NotificationChannel, StorageEntry } from "../types";
-
-function formatSize(bytes: number | null): string {
-  if (bytes === null) return "—";
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
-}
-
-function formatTimestamp(value: string | null): string {
-  return value ? new Date(value).toLocaleString() : "—";
-}
 
 function joinPath(folder: string, name: string): string {
   return folder ? `${folder}/${name}` : name;

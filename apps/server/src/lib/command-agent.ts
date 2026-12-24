@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { getPublicBaseUrl } from "./app-settings.js";
 import { pool } from "./database.js";
@@ -318,6 +319,32 @@ function describeCommandAgentError(error: unknown): string {
     return `${error.message}: ${code ? `${code} ` : ""}${cause.message}`.trim();
   }
   return error.message;
+}
+
+/**
+ * Hands the command agent a script that is no execution of its own: cfman's
+ * internal programs report back over their own channel, so nothing is written
+ * to the execution history and the agent is given no callback URLs.
+ */
+export async function dispatchUntrackedScript(tunnelId: string, script: string, timeoutMs: number): Promise<void> {
+  const agent = await getCommandAgentConfig(tunnelId);
+  if (!agent) throw new Error("No command agent route is configured for this tunnel");
+  let response: Response;
+  try {
+    response = await fetch(agent.endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Cloudflare-Man-Agent-Token": agent.token
+      },
+      body: JSON.stringify({ script, timeoutMs, executionId: randomUUID() }),
+      signal: AbortSignal.timeout(15_000)
+    });
+  } catch (error) {
+    throw new Error(describeCommandAgentError(error));
+  }
+  const payload = await response.json().catch(() => ({})) as { error?: string };
+  if (!response.ok) throw new Error(payload.error ?? `Command agent returned HTTP ${response.status}`);
 }
 
 export async function executeTunnelScript(

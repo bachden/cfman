@@ -1,0 +1,250 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import type { FastifyInstance } from "fastify";
+
+// A schema of its own: node:test runs the test files concurrently.
+process.env.DATABASE_SCHEMA = "test_remote_files";
+
+// The machine is real here: the script cfman would hand to the command agent
+// is run by /bin/sh, and talks to cfman over HTTP like an enrolled one.
+const machine = await realpath(await mkdtemp(join(tmpdir(), "cfman-machine-")));
+const AGENT_HOST = "agent.remote-files-test.example";
+const realFetch = globalThis.fetch;
+let agentOnline = true;
+
+let app: FastifyInstance;
+let pool: (typeof import("../src/lib/database.js"))["pool"];
+let origin = "";
+let cookie = "";
+let tunnelId = "";
+
+before(async () => {
+  const database = await import("../src/lib/database.js");
+  pool = database.pool;
+  await database.runMigrations();
+  await database.seedRootUser();
+  await pool.query("TRUNCATE audit_logs, enrollments, tunnels, zones, cloudflare_accounts, sessions RESTART IDENTITY CASCADE");
+  const { buildApp } = await import("../src/app.js");
+  app = await buildApp();
+  await app.listen({ host: "127.0.0.1", port: 0 });
+  origin = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+  const { setPublicBaseUrl } = await import("../src/lib/app-settings.js");
+  const user = await pool.query("SELECT id FROM users WHERE username = 'root'");
+  await setPublicBaseUrl(origin, user.rows[0].id);
+
+  const login = await app.inject({ method: "POST", url: "/api/auth/login", headers: { host: "localhost" }, payload: { username: "root", password: "12345678" } });
+  cookie = login.headers["set-cookie"]!.toString().split(";")[0]!;
+  const account = await pool.query("INSERT INTO cloudflare_accounts(name, provider_mode, status) VALUES ('remote-files', 'mock', 'active') RETURNING id");
+  const zone = await pool.query("INSERT INTO zones(account_id, name) VALUES ($1, 'remote-files-test.example') RETURNING id", [account.rows[0].id]);
+  const tunnel = await pool.query(
+    `INSERT INTO tunnels(tenant_code, tunnel_code, display_name, account_id, zone_id, hostname)
+     VALUES ('t', 'remote', 'Remote', $1, $2, $3) RETURNING id`,
+    [account.rows[0].id, zone.rows[0].id, AGENT_HOST]
+  );
+  tunnelId = tunnel.rows[0].id;
+  const publication = await pool.query("INSERT INTO tunnel_publications(tunnel_id, hostname) VALUES ($1, $2) RETURNING id", [tunnelId, AGENT_HOST]);
+  await pool.query(
+    "INSERT INTO tunnel_routes(publication_id, path, service_url, route_kind) VALUES ($1, '/agent', 'http://127.0.0.1:47831', 'command_agent')",
+    [publication.rows[0].id]
+  );
+  await pool.query(
+    "INSERT INTO enrollments(tunnel_id, token_hash, expires_at, status, platform, installed_at) VALUES ($1, 'x', now() + interval '1 day', 'installed', 'linux', now())",
+    [tunnelId]
+  );
+  const { ensureCommandAgentToken } = await import("../src/lib/command-agent.js");
+  await ensureCommandAgentToken(pool, tunnelId);
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (new URL(input instanceof Request ? input.url : input).hostname !== AGENT_HOST) return realFetch(input, init);
+    if (!agentOnline) return Response.json({ error: "Agent is offline" }, { status: 530 });
+    const { script } = JSON.parse(String(init!.body)) as { script: string };
+    spawn("/bin/sh", ["-c", script], { stdio: "ignore" });
+    return Response.json({ scheduled: true }, { status: 202 });
+  }) as typeof fetch;
+});
+
+after(async () => {
+  globalThis.fetch = realFetch;
+  await app?.close();
+  await pool?.end();
+  await rm(machine, { recursive: true, force: true });
+});
+
+const sha = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
+
+async function call(method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
+  const response = await realFetch(origin + path, {
+    method,
+    headers: { cookie, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) })
+  });
+  return { status: response.status, body: await response.json() };
+}
+const put = async (path: string, offset: number, body: Uint8Array): Promise<{ status: number; body: any }> => {
+  const response = await realFetch(`${origin}${path}/content?offset=${offset}`, { method: "PUT", headers: { "content-type": "application/json" }, body: body as BodyInit });
+  return { status: response.status, body: await response.json() };
+};
+const upload = (input: Record<string, unknown>) => call("POST", `/api/tunnels/${tunnelId}/remote-files/uploads`, input);
+const download = (path: string) => call("POST", `/api/tunnels/${tunnelId}/remote-files/downloads`, { path });
+async function eventually<T>(read: () => Promise<T | undefined | false>): Promise<T> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const value = await read();
+    if (value) return value;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("Timed out waiting for the expected state");
+}
+
+test("a folder on the machine is listed, and needs a signed-in operator", async () => {
+  const folder = join(machine, "listing");
+  await mkdir(join(folder, "sub"), { recursive: true });
+  await writeFile(join(folder, "báo cáo 'q1'.txt"), "hello");
+  const listing = await call("GET", `/api/tunnels/${tunnelId}/remote-files?path=${encodeURIComponent(folder)}`);
+  assert.equal(listing.status, 200, JSON.stringify(listing.body));
+  assert.equal(listing.body.path, folder);
+  assert.equal(listing.body.parent, machine);
+  assert.equal(listing.body.separator, "/");
+  const file = listing.body.entries.find((entry: { kind: string }) => entry.kind === "file");
+  assert.equal(file.name.normalize("NFC"), "báo cáo 'q1'.txt");
+  assert.equal(file.size, 5);
+  assert.ok(Math.abs(Date.parse(file.modifiedAt) - Date.now()) < 60_000);
+  assert.ok(listing.body.entries.some((entry: { name: string; kind: string }) => entry.name === "sub" && entry.kind === "folder"));
+
+  const missing = await call("GET", `/api/tunnels/${tunnelId}/remote-files?path=${encodeURIComponent(join(machine, "nope"))}`);
+  assert.equal(missing.status, 409);
+  assert.match(missing.body.error, /No such file/);
+  assert.equal((await realFetch(`${origin}/api/tunnels/${tunnelId}/remote-files`)).status, 401);
+  // Internal programs are not executions.
+  assert.equal((await pool.query("SELECT 1 FROM tunnel_command_executions")).rowCount, 0);
+});
+
+test("a path is never interpreted as code", async () => {
+  const name = "$(touch pwned)`touch pwned`'\"; CFMAN_PROGRAM";
+  await writeFile(join(machine, name), "safe");
+  const prepared = await download(join(machine, name));
+  assert.equal(prepared.status, 201, JSON.stringify(prepared.body));
+  assert.equal(await (await realFetch(origin + prepared.body.path)).text(), "safe");
+  assert.equal((await readdir(machine)).includes("pwned"), false);
+});
+
+test("a file larger than one request is downloaded intact, once", async () => {
+  const content = randomBytes(30 * 1024 * 1024 + 7);
+  await writeFile(join(machine, "big.bin"), content);
+  const prepared = await download(join(machine, "big.bin"));
+  assert.equal(prepared.status, 201, JSON.stringify(prepared.body));
+  assert.equal(prepared.body.size, content.length);
+  const response = await realFetch(prepared.body.url);
+  assert.equal(response.headers.get("content-length"), String(content.length));
+  assert.match(response.headers.get("content-disposition")!, /big\.bin/);
+  assert.equal(sha(new Uint8Array(await response.arrayBuffer())), sha(content));
+  assert.equal((await realFetch(prepared.body.url)).status, 409);
+  const audit = await eventually(async () => (await pool.query("SELECT details FROM audit_logs WHERE action = 'tunnel.remote_file_downloaded' AND details->>'path' LIKE '%big.bin'")).rows[0]);
+  assert.equal(audit.details.status, "succeeded");
+  assert.equal(audit.details.transferred, content.length);
+});
+
+test("empty files travel both ways", async () => {
+  await writeFile(join(machine, "empty"), "");
+  const prepared = await download(join(machine, "empty"));
+  assert.equal(await (await realFetch(origin + prepared.body.path)).text(), "");
+  const sent = await upload({ folder: machine, name: "empty-sent", size: 0 });
+  await eventually(async () => (await call("GET", sent.body.path)).body.done);
+  assert.equal((await stat(join(machine, "empty-sent"))).size, 0);
+});
+
+test("a folder or a missing file is refused before a download starts", async () => {
+  assert.match((await download(machine)).body.error, /Not a regular file/);
+  assert.match((await download(join(machine, "absent"))).body.error, /No such file/);
+});
+
+test("an upload in several requests lands whole, and only then under its name", async () => {
+  const content = randomBytes(5 * 1024 * 1024);
+  const prepared = await upload({ folder: machine, name: "sent.bin", size: content.length });
+  assert.equal(prepared.status, 201, JSON.stringify(prepared.body));
+  const half = await put(prepared.body.path, 0, content.subarray(0, 3_000_000));
+  assert.equal(half.body.received, 3_000_000);
+  assert.equal((await readdir(machine)).includes("sent.bin"), false);
+  assert.equal((await put(prepared.body.path, 10, content.subarray(10, 20))).status, 409, "bytes already passed on cannot be sent again");
+  const last = await put(prepared.body.path, 3_000_000, content.subarray(3_000_000));
+  assert.equal(last.status, 200, JSON.stringify(last.body));
+  assert.equal(last.body.done, true);
+  assert.equal(last.body.path, join(machine, "sent.bin"));
+  assert.equal(sha(await readFile(join(machine, "sent.bin"))), sha(content));
+});
+
+test("an upload resumes after a request that broke off", async () => {
+  const content = randomBytes(4 * 1024 * 1024);
+  const prepared = await upload({ folder: machine, name: "resumed.bin", size: content.length });
+  await new Promise<void>((resolve) => {
+    const broken = httpRequest(`${origin}${prepared.body.path}/content?offset=0`, { method: "PUT", headers: { "content-length": content.length } });
+    broken.on("error", () => resolve());
+    broken.write(content.subarray(0, 1_500_000), () => setTimeout(() => broken.destroy(), 100));
+    broken.on("close", () => resolve());
+  });
+  const state = await eventually(async () => { const { body } = await call("GET", prepared.body.path); return body.received > 0 && body; });
+  assert.ok(state.received <= 1_500_000);
+  const rest = await eventually(async () => { const result = await put(prepared.body.path, state.received, content.subarray(state.received)); return result.status === 200 && result; });
+  assert.equal(rest.body.done, true);
+  assert.equal(sha(await readFile(join(machine, "resumed.bin"))), sha(content));
+});
+
+test("an existing file is only replaced on request, and keeps its mode", async () => {
+  const target = join(machine, "config.ini");
+  await writeFile(target, "old");
+  await chmod(target, 0o640);
+  const refused = await upload({ folder: machine, name: "config.ini", size: 3 });
+  assert.equal(refused.status, 409);
+  assert.match(refused.body.error, /Already exists/);
+  const prepared = await upload({ folder: machine, name: "config.ini", size: 3, overwrite: true });
+  assert.equal((await put(prepared.body.path, 0, Buffer.from("new"))).body.done, true);
+  assert.equal(await readFile(target, "utf8"), "new");
+  assert.equal((await stat(target)).mode & 0o777, 0o640);
+});
+
+test("cancelling an upload leaves nothing behind", async () => {
+  const folder = join(machine, "cancelled");
+  await mkdir(folder);
+  const prepared = await upload({ folder, name: "x.bin", size: 1_000_000 });
+  await put(prepared.body.path, 0, randomBytes(1000));
+  assert.equal((await readdir(folder)).length, 1);
+  await call("DELETE", prepared.body.path);
+  await eventually(async () => (await readdir(folder)).length === 0);
+  assert.equal((await call("GET", prepared.body.path)).status, 410);
+});
+
+test("a slow download holds the machine back instead of filling memory", async () => {
+  const size = 80 * 1024 * 1024;
+  await writeFile(join(machine, "slow.bin"), Buffer.alloc(size, 7));
+  const prepared = await download(join(machine, "slow.bin"));
+  const { relayForClient } = await import("../src/lib/remote-files/relay.js");
+  const relay = relayForClient(prepared.body.path.split("/").at(-2)!);
+  const response = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
+    httpRequest(origin + prepared.body.path, resolve).on("error", reject).end();
+  });
+  response.pause();
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  const paused = relay.received;
+  assert.ok(paused < 30 * 1024 * 1024, `${paused} bytes were taken in while nobody was reading`);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal(relay.received, paused);
+  response.destroy();
+  await eventually(async () => relay.outcome);
+  assert.equal(relay.outcome!.ok, false);
+});
+
+test("a name that would leave the folder, and an unreachable agent, are refused", async () => {
+  for (const name of ["../x", "a/b", "a\\b", ".."]) assert.equal((await upload({ folder: machine, name, size: 1 })).status, 400, name);
+  assert.equal((await realFetch(`${origin}/api/public/remote-files/transfers/nope`)).status, 404);
+  agentOnline = false;
+  const offline = await call("GET", `/api/tunnels/${tunnelId}/remote-files`);
+  agentOnline = true;
+  assert.equal(offline.status, 409);
+  assert.match(offline.body.error, /offline/);
+});

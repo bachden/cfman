@@ -339,6 +339,24 @@ function createMcpServer(app: FastifyInstance, token: string): McpServer {
     overwrite: z.boolean().default(false).describe("Whether an upload may replace an existing file; otherwise it is refused with 409"),
     expiresInSeconds: z.number().int().min(60).max(MAX_UPLOAD_URL_SECONDS).default(DEFAULT_UPLOAD_URL_SECONDS).describe("Lifetime of the URL, one hour by default and 24 hours at most")
   }, (args) => callApi(app, token, "POST", "/api/files/upload-urls", args));
+  registerApiTool(server, app, token, "cfman_list_remote_files", "List one folder on the enrolled machine behind a tunnel, live from its own disk rather than from the file store. Omit path for the top: / on Unix, the drives on Windows. Join an entry's name to the returned path with the returned separator to go deeper.", {
+    tunnelId: z.string().uuid(),
+    path: z.string().max(4000).optional().describe("Absolute folder path on that machine")
+  }, (args) => callApi(app, token, "GET", `/api/tunnels/${args.tunnelId}/remote-files?${new URLSearchParams(args.path ? { path: args.path } : {})}`));
+  registerApiTool(server, app, token, "cfman_create_remote_download", "Open one file on the enrolled machine and get a URL that streams it, without storing it in cfman. Fetch it with `curl -fL -o <name> \"<url>\"` within 60 seconds; it needs no auth header, works once, and may be of any size.", {
+    tunnelId: z.string().uuid(),
+    path: z.string().min(1).max(4000).describe("Absolute file path on that machine")
+  }, (args) => callApi(app, token, "POST", `/api/tunnels/${args.tunnelId}/remote-files/downloads`, { path: args.path }));
+  registerApiTool(server, app, token, "cfman_create_remote_upload", "Get a URL that streams one file straight into a folder on the enrolled machine, without storing it in cfman. Start within 60 seconds with `curl --fail-with-body -T <file> \"<url>\"`; no auth header is needed. The file appears under its name only once it is complete. A proxy may cap one request, Cloudflare at 100 MB on the Free and Pro plans: send a larger file as consecutive PUTs, each with ?offset=<bytes sent so far>.", {
+    tunnelId: z.string().uuid(),
+    folder: z.string().min(1).max(4000).describe("Absolute path of an existing folder on that machine"),
+    name: z.string().min(1).max(255).describe("File name to create in that folder"),
+    size: z.number().int().min(0).describe("Exact size of the file in bytes"),
+    overwrite: z.boolean().default(false).describe("Whether an existing file of that name may be replaced")
+  }, (args) => {
+    const { tunnelId, ...body } = args;
+    return callApi(app, token, "POST", `/api/tunnels/${tunnelId}/remote-files/uploads`, body);
+  });
   registerApiTool(server, app, token, "cfman_create_folder", "Create a folder, and every folder above it, in the file store.", {
     path: z.string().min(1).max(2000)
   }, (args) => callApi(app, token, "POST", "/api/files/folders", args));

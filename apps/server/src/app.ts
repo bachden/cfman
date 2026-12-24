@@ -16,6 +16,7 @@ import { dashboardRoutes } from "./routes/dashboard.js";
 import { enrollmentRoutes } from "./routes/enrollment.js";
 import { fileRoutes } from "./routes/files.js";
 import { mcpRoutes } from "./routes/mcp.js";
+import { remoteFileRoutes } from "./routes/remote-files.js";
 import { settingsRoutes } from "./routes/settings.js";
 import { scriptRoutes } from "./routes/scripts.js";
 import { tunnelRoutes } from "./routes/tunnels.js";
@@ -74,6 +75,7 @@ export async function buildApp() {
   await scriptRoutes(app);
   await enrollmentRoutes(app);
   await fileRoutes(app);
+  await remoteFileRoutes(app);
   await dashboardRoutes(app);
   await notificationRoutes(app);
   await automationRoutes(app);

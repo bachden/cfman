@@ -50,7 +50,7 @@ const tunnelParams = z.object({ tunnelId: z.string().uuid() });
 // A file name can be anything the path rules allow, including characters no
 // HTTP header can carry literally, so the plain filename is reduced to ASCII
 // and the exact name is repeated in the RFC 5987 form.
-function contentDisposition(name: string, inline: boolean): string {
+export function contentDisposition(name: string, inline: boolean): string {
   const ascii = name.replace(/[^\x20-\x7e]/g, "_").replaceAll('"', "'");
   return `${inline ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 }

@@ -12,6 +12,7 @@ import { ExecutionLog } from "./ExecutionLog";
 import { ExecutionStatsSummary } from "./ExecutionStatsSummary";
 import { AddVariableButton, ArgumentBindingsEditor, ExecutionVariablesEditor, InlineArgumentsEditor, missingRequiredArgumentNames, ScriptArgumentsEditor } from "./ExecutionVariablesEditor";
 import { FieldHelp } from "./FieldHelp";
+import { FileTransferPanel } from "./FileTransferPanel";
 import { HostPlatformIcon } from "./HostPlatformIcon";
 import { Modal } from "./Modal";
 import { ScriptEditor } from "./ScriptEditor";
@@ -223,6 +224,7 @@ export function TunnelDrawer({ tunnelId, tab, initialExpandEnrollmentId, initial
           <button className={tab === "overall" ? "active" : ""} type="button" onClick={() => onTabChange("overall")}>Overall</button>
           <button className={tab === "ingress" ? "active" : ""} type="button" onClick={() => onTabChange("ingress")}>Ingress routes</button>
           <button className={tab === "connect" ? "active" : ""} type="button" onClick={() => onTabChange("connect")}>Connect</button>
+          <button className={tab === "files" ? "active" : ""} type="button" onClick={() => onTabChange("files")}>File transfer</button>
         </nav>
         {tab === "overall" && <div className="tunnel-drawer-tab">
           {currentTunnel.wafWarning && <div className="inline-alert"><AlertTriangle size={14} />WAF rule could not be applied for one or more routes - they're reachable without WAF protection: {currentTunnel.wafWarning}</div>}
@@ -286,6 +288,11 @@ export function TunnelDrawer({ tunnelId, tab, initialExpandEnrollmentId, initial
           </section>}
           {!drawerHostPlatform && <div className="inline-note"><ShieldCheck size={15} />Remote desktop or SSH access appears here automatically once a Windows or Linux enrollment finishes installing.</div>}
           {currentTunnel.commandAgent ? <CommandExecutionPanel tunnel={currentTunnel} focusExecutionId={initialExecutionId ?? null} /> : <div className="inline-alert">This tunnel does not have a command agent endpoint.</div>}
+        </div>}
+        {tab === "files" && <div className="tunnel-drawer-tab">
+          {currentTunnel.commandAgent && drawerHostPlatform
+            ? <FileTransferPanel tunnel={currentTunnel} />
+            : <div className="inline-note"><ShieldCheck size={15} />File transfer needs an installed enrollment and a command agent route on this tunnel.</div>}
         </div>}
       </div>}
     </SideDrawer>

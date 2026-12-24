@@ -1106,6 +1106,13 @@ tbody tr:hover td { background: #fbfcfb; }
 .file-file-icon { flex: 0 0 auto; color: #8b968f; }
 .file-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 1px; }
 .file-row-actions .icon-button { width: 28px; height: 28px; }
+.remote-file-toolbar { flex-wrap: wrap; }
+.remote-file-path { flex: 1 1 260px; min-width: 0; display: flex; align-items: center; gap: 4px; }
+.remote-file-path input { flex: 1; min-width: 0; height: 34px; padding: 0 10px; color: var(--ink); background: white; border: 1px solid var(--line-strong); border-radius: 5px; font-family: var(--code-font-family); font-size: 11px; }
+.remote-file-section { padding-top: 0; border-top: 0; }
+.remote-file-section .tunnel-section-heading-actions { display: flex; flex-direction: row; flex-wrap: nowrap; gap: 8px; }
+.remote-file-section .tunnel-section-heading-actions .button { width: auto; white-space: nowrap; }
+.remote-file-table { max-height: 60vh; overflow: auto; border: 1px solid var(--line); border-radius: 5px; }
 .file-storage-warning { margin-bottom: 14px; padding: 11px 13px; display: flex; flex-direction: column; gap: 4px; color: #8a2f22; background: var(--red-soft); border: 1px solid #e8b5ae; border-radius: 5px; font-size: 11px; line-height: 1.5; }
 .field-note { color: var(--muted); font-size: 10px; line-height: 1.6; }
 .channel-attachments { display: flex; flex-direction: column; gap: 7px; }

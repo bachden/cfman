@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 
-export type TunnelDrawerTab = "overall" | "ingress" | "connect";
+export type TunnelDrawerTab = "overall" | "ingress" | "connect" | "files";
 
 export type DrawerApi = {
   // `executionId` opens the Connect tab on exactly that execution, whichever
