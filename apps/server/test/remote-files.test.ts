@@ -110,12 +110,14 @@ test("a folder on the machine is listed, and needs a signed-in operator", async 
   const folder = join(machine, "listing");
   await mkdir(join(folder, "sub"), { recursive: true });
   await writeFile(join(folder, "báo cáo 'q1'.txt"), "hello");
+  await writeFile(join(folder, ".env"), "");
   const listing = await call("GET", `/api/tunnels/${tunnelId}/remote-files?path=${encodeURIComponent(folder)}`);
   assert.equal(listing.status, 200, JSON.stringify(listing.body));
   assert.equal(listing.body.path, folder);
   assert.equal(listing.body.parent, machine);
   assert.equal(listing.body.separator, "/");
-  const file = listing.body.entries.find((entry: { kind: string }) => entry.kind === "file");
+  const file = listing.body.entries.find((entry: { kind: string; hidden: boolean }) => entry.kind === "file" && !entry.hidden);
+  assert.deepEqual(listing.body.entries.filter((entry: { hidden: boolean }) => entry.hidden).map((entry: { name: string }) => entry.name), [".env"]);
   assert.equal(file.name.normalize("NFC"), "báo cáo 'q1'.txt");
   assert.equal(file.size, 5);
   assert.ok(Math.abs(Date.parse(file.modifiedAt) - Date.now()) < 60_000);
@@ -292,4 +294,31 @@ test("paths with accents work for browsing, downloading and sending", async () =
   const sent = await upload({ folder, name: "bản sao.txt", size: 2 });
   assert.equal((await put(sent.body.path, 0, Buffer.from("ok"))).body.done, true, JSON.stringify(sent.body));
   assert.equal(await readFile(join(folder, "bản sao.txt"), "utf8"), "ok");
+});
+
+test("a preview takes only the start of a large file", async () => {
+  await writeFile(join(machine, "app.log"), "0123456789".repeat(1000));
+  const request = (limit: number) => call("POST", `/api/tunnels/${tunnelId}/remote-files/downloads`, { path: join(machine, "app.log"), limit });
+  const part = await request(25);
+  assert.equal(part.body.size, 25, JSON.stringify(part.body));
+  assert.equal(part.body.fileSize, 10_000);
+  assert.equal(await (await realFetch(origin + part.body.path)).text(), "0123456789012345678901234");
+  const whole = await request(1_000_000);
+  assert.equal(whole.body.size, 10_000);
+  assert.equal((await (await realFetch(origin + whole.body.path)).text()).length, 10_000);
+  assert.equal((await request(0)).status, 400);
+});
+
+test("a machine that hangs up as soon as it has every byte is not a failure", async () => {
+  // The race shows once in some tens of transfers, hence the repetition.
+  await writeFile(join(storage, "repeat.bin"), randomBytes(3 * 1024 * 1024));
+  for (let round = 0; round < 30; round += 1) {
+    const prepared = await call("POST", `/api/tunnels/${tunnelId}/remote-files/uploads/from-storage`, { path: "repeat.bin", folder: machine, overwrite: true });
+    assert.equal(prepared.status, 201, JSON.stringify(prepared.body));
+    await eventually(async () => {
+      const { status, body } = await call("GET", prepared.body.path);
+      assert.equal(status, 200, `round ${round}: ${JSON.stringify(body)}`);
+      return body.done;
+    });
+  }
 });

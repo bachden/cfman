@@ -1,6 +1,6 @@
 import { api, ApiError } from "./api";
 
-export type RemoteEntry = { name: string; kind: "folder" | "file" | "other"; size: number | null; modifiedAt: string | null };
+export type RemoteEntry = { name: string; kind: "folder" | "file" | "other"; hidden: boolean; size: number | null; modifiedAt: string | null };
 export type RemoteListing = { path: string; parent: string | null; separator: string; truncated: boolean; entries: RemoteEntry[] };
 type PreparedTransfer = { name: string; size: number; path: string; url: string };
 type TransferState = { received: number; size: number; done: boolean; path?: string };
@@ -26,6 +26,55 @@ export async function downloadRemoteFile(tunnelId: string, path: string): Promis
   document.body.append(link);
   link.click();
   link.remove();
+}
+
+const MAX_TEXT_PREVIEW = MB;
+const MAX_MEDIA_PREVIEW = 25 * MB;
+const IMAGE_TYPES: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", jfif: "image/jpeg", gif: "image/gif", webp: "image/webp",
+  avif: "image/avif", bmp: "image/bmp", ico: "image/x-icon", svg: "image/svg+xml"
+};
+// Not worth asking the machine for: there is no text to find in these.
+const BINARY_EXTENSIONS = new Set(["zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "tar", "iso", "img", "exe", "dll", "msi", "sys", "so", "dylib", "bin", "dmg", "pkg", "deb", "rpm", "jar", "class", "vhd", "vhdx", "vmdk", "mp3", "wav", "flac", "ogg", "mp4", "mkv", "mov", "avi", "webm", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "heic", "tif", "tiff", "psd", "ttf", "otf", "woff", "woff2", "sqlite", "db", "mdf", "ldf", "bak"]);
+
+export type RemotePreview =
+  | { kind: "image" | "pdf"; blob: Blob }
+  | { kind: "text"; text: string; shownBytes: number; fileSize: number }
+  | { kind: "none"; reason: string };
+
+/**
+ * Decides what a file can be shown as and fetches no more than that needs.
+ * Anything without a known type is tried as text and judged by its bytes, so
+ * a Dockerfile or an extensionless config opens too. HTML is shown as source:
+ * rendering a machine's file on cfman's own origin would let it act as cfman.
+ */
+export async function previewRemoteFile(tunnelId: string, path: string, name: string, size: number | null, signal: AbortSignal): Promise<RemotePreview> {
+  const extension = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
+  const mediaType = IMAGE_TYPES[extension] ?? (extension === "pdf" ? "application/pdf" : null);
+  const tooLarge: RemotePreview = { kind: "none", reason: "This file is larger than the 25 MB that can be previewed." };
+  if (BINARY_EXTENSIONS.has(extension)) return { kind: "none", reason: "This type of file cannot be previewed." };
+  if (mediaType && (size ?? 0) > MAX_MEDIA_PREVIEW) return tooLarge;
+
+  const prepared = await api.post<PreparedTransfer & { fileSize: number }>(`/api/tunnels/${tunnelId}/remote-files/downloads`, {
+    path,
+    limit: mediaType ? MAX_MEDIA_PREVIEW : MAX_TEXT_PREVIEW
+  });
+  const cancel = () => { void api.delete(prepared.path.replace(/\/content$/, "")).catch(() => undefined); };
+  if (signal.aborted) { cancel(); signal.throwIfAborted(); }
+  // The file may have grown since it was listed.
+  if (mediaType && prepared.size < prepared.fileSize) { cancel(); return tooLarge; }
+
+  const response = await fetch(prepared.path, { signal });
+  if (!response.ok) throw new Error("The file could not be read");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (mediaType) return { kind: mediaType === "application/pdf" ? "pdf" : "image", blob: new Blob([bytes], { type: mediaType }) };
+
+  // Windows tools still write UTF-16, which is only recognisable by its mark.
+  const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le" : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : null;
+  if (!utf16 && bytes.subarray(0, 8_192).includes(0)) return { kind: "none", reason: "This file is not text, so it cannot be previewed." };
+  // "stream" drops a character that the size limit cut in half.
+  const text = new TextDecoder(utf16 ?? "utf-8").decode(bytes, { stream: prepared.size < prepared.fileSize });
+  return { kind: "text", text, shownBytes: prepared.size, fileSize: prepared.fileSize };
 }
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

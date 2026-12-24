@@ -228,6 +228,7 @@ Files are streamed, not stored: cfman passes one side's request straight into th
 
 - The machine sends and receives through `/api/public/remote-files` on the public base URL. Files are split into requests of 1 to 64 MB that adapt to the connection, which stays under Cloudflare's 100 MB request limit. An nginx in front needs `client_max_body_size` above 1 MB, and `proxy_request_buffering off` to keep it from spooling requests to its own disk.
 - An interrupted request resumes where it stopped. If the machine drops an upload's stream, or cfman restarts, the transfer has to be started again. A partial upload is never left under the file's name.
+- **Preview** shows images and PDFs up to 25 MB and the first 1 MB of any text file. It is a download of just those bytes, and the audit log records it as one.
 - Access is that of the command agent, `SYSTEM` or root, over the whole disk. A new file on Unix belongs to root; replacing a file keeps its owner and mode.
 - Each transfer is recorded in the audit log with its path, size, and outcome. Browsing is not.
 

@@ -15,6 +15,8 @@ export type MachineJob = {
   folder?: string;
   name?: string;
   size?: number;
+  // Send no more than this many bytes from the start of the file.
+  limit?: number | undefined;
   overwrite?: boolean;
   maxEntries?: number;
 };
@@ -75,7 +77,8 @@ def listing():
                 except OSError:
                     continue
             kind = "folder" if stat.S_ISDIR(info.st_mode) else "file" if stat.S_ISREG(info.st_mode) else "other"
-            entries.append({"name": entry.name, "kind": kind, "size": info.st_size if kind == "file" else None, "modifiedMs": int(info.st_mtime * 1000)})
+            hidden = entry.name.startswith(".") or bool(getattr(info, "st_flags", 0) & stat.UF_HIDDEN)
+            entries.append({"name": entry.name, "kind": kind, "hidden": hidden, "size": info.st_size if kind == "file" else None, "modifiedMs": int(info.st_mtime * 1000)})
     entries.sort(key=lambda item: item["name"])
     limit = JOB["maxEntries"]
     return {"ok": True, "path": path, "parent": None if path == "/" else os.path.dirname(path), "separator": "/", "truncated": len(entries) > limit, "entries": entries[:limit]}
@@ -107,8 +110,9 @@ def send():
     if not stat.S_ISREG(os.stat(path).st_mode):
         raise ValueError("Not a regular file: " + path)
     with open(path, "rb") as handle:
-        size = os.fstat(handle.fileno()).st_size
-        if not report({"ok": True, "size": size, "name": os.path.basename(path)}):
+        total = os.fstat(handle.fileno()).st_size
+        size = min(total, JOB.get("limit") or total)
+        if not report({"ok": True, "size": size, "fileSize": total, "name": os.path.basename(path)}):
             return
         offset = 0
         chunk = ${FIRST_CHUNK}
@@ -299,7 +303,7 @@ try {
   $parent = $null
   if (-not $path) {
     foreach ($drive in [IO.DriveInfo]::GetDrives()) {
-      if ($drive.IsReady) { [void]$entries.Add(@{ name = $drive.Name; kind = 'folder'; size = $null; modifiedMs = $null }) }
+      if ($drive.IsReady) { [void]$entries.Add(@{ name = $drive.Name; kind = 'folder'; hidden = $false; size = $null; modifiedMs = $null }) }
     }
   } else {
     if ($path -match '^[A-Za-z]:$') { $path = $path + '\\' }
@@ -314,7 +318,7 @@ try {
       $isFolder = $entry -is [IO.DirectoryInfo]
       $size = $null
       if (-not $isFolder) { try { $size = $entry.Length } catch { } }
-      [void]$entries.Add(@{ name = $entry.Name; kind = $(if ($isFolder) { 'folder' } else { 'file' }); size = $size; modifiedMs = [long]($entry.LastWriteTimeUtc - $epoch).TotalMilliseconds })
+      [void]$entries.Add(@{ name = $entry.Name; kind = $(if ($isFolder) { 'folder' } else { 'file' }); hidden = [bool]($entry.Attributes -band [IO.FileAttributes]::Hidden); size = $size; modifiedMs = [long]($entry.LastWriteTimeUtc - $epoch).TotalMilliseconds })
     }
   }
   [void](Send-Report @{ ok = $true; path = $path; parent = $parent; separator = [string][IO.Path]::DirectorySeparatorChar; truncated = $truncated; entries = @($entries) })
@@ -330,8 +334,10 @@ try {
   if (-not [IO.Path]::IsPathRooted($path)) { throw 'The path must be absolute' }
   if (-not [IO.File]::Exists($path)) { throw "Not a file: $path" }
   $file = New-Object IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
-  $size = $file.Length
-  if (-not (Send-Report @{ ok = $true; size = $size; name = [IO.Path]::GetFileName($path) })) { exit }
+  [long]$total = $file.Length
+  [long]$size = $total
+  if ($job.limit) { $size = [Math]::Min($total, [long]$job.limit) }
+  if (-not (Send-Report @{ ok = $true; size = $size; fileSize = $total; name = [IO.Path]::GetFileName($path) })) { exit }
   $buffer = New-Object byte[] 262144
   [long]$offset = 0
   [long]$chunk = ${FIRST_CHUNK}

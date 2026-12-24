@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUp, CornerDownLeft, Download, File as FileIcon, Folder, RefreshCw, Search, Upload } from "lucide-react";
+import { ArrowUp, CornerDownLeft, Download, Eye, File as FileIcon, Folder, RefreshCw, Search, Upload } from "lucide-react";
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import { toast } from "sonner";
 import { ApiError } from "../api";
@@ -8,6 +8,7 @@ import { downloadRemoteFile, listRemoteFolder, sendStoredFile, uploadRemoteFile,
 import type { StorageEntry, Tunnel } from "../types";
 import { CopyButton } from "./CopyButton";
 import { Modal } from "./Modal";
+import { RemoteFilePreview } from "./RemoteFilePreview";
 import { SendFilesDialog } from "./SendFilesDialog";
 
 type Outgoing = {
@@ -28,9 +29,11 @@ export function FileTransferPanel({ tunnel }: { tunnel: Tunnel }) {
   const [path, setPath] = useState("");
   const [pathInput, setPathInput] = useState("");
   const [search, setSearch] = useState("");
+  const [showHidden, setShowHidden] = useState(false);
   const [dropActive, setDropActive] = useState(false);
   const [opening, setOpening] = useState<string | null>(null);
   const [replacing, setReplacing] = useState<{ folder: string; files: Outgoing[]; existing: string[] } | null>(null);
+  const [previewing, setPreviewing] = useState<{ entry: RemoteEntry; path: string } | null>(null);
   const [sending, setSending] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
@@ -112,7 +115,9 @@ export function FileTransferPanel({ tunnel }: { tunnel: Tunnel }) {
   };
 
   const term = search.trim().toLowerCase();
-  const visible = (data?.entries ?? [])
+  const listed = (data?.entries ?? []).filter((entry) => showHidden || !entry.hidden);
+  const hiddenCount = (data?.entries.length ?? 0) - listed.length;
+  const visible = listed
     .filter((entry) => !term || entry.name.toLowerCase().includes(term))
     .sort((a, b) => Number(b.kind === "folder") - Number(a.kind === "folder") || a.name.localeCompare(b.name, undefined, { numeric: true }));
 
@@ -144,6 +149,7 @@ export function FileTransferPanel({ tunnel }: { tunnel: Tunnel }) {
         <button className="icon-button" type="submit" title="Open this path" aria-label="Open this path"><CornerDownLeft size={14} /></button>
       </form>
       <label className="search-box"><Search size={15} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Filter this folder" /></label>
+      <label className="remote-file-hidden-toggle"><input type="checkbox" checked={showHidden} onChange={(event) => setShowHidden(event.target.checked)} />Show hidden files</label>
     </div>
     <div
       className={`table-scroll remote-file-table ${dropActive ? "file-drop-active" : ""}`}
@@ -157,7 +163,7 @@ export function FileTransferPanel({ tunnel }: { tunnel: Tunnel }) {
           : error
             ? <tr><td colSpan={4}><div className="quiet-empty">{error instanceof ApiError || error instanceof Error ? error.message : "Unable to read this folder"}{path && <> <button className="button button-secondary button-small" type="button" onClick={() => navigate("")}>Back to the top</button></>}</div></td></tr>
             : visible.length === 0
-              ? <tr><td colSpan={4}><div className="quiet-empty">{term ? "Nothing in this folder matches." : "This folder is empty. Drop files here to send them."}</div></td></tr>
+              ? <tr><td colSpan={4}><div className="quiet-empty">{term ? "Nothing in this folder matches." : hiddenCount ? `This folder only has hidden files (${hiddenCount}).` : "This folder is empty. Drop files here to send them."}</div></td></tr>
               : visible.map((entry) => {
                 const entryPath = pathOf(entry);
                 const open = () => { if (entry.kind === "folder") navigate(entryPath); };
@@ -167,6 +173,7 @@ export function FileTransferPanel({ tunnel }: { tunnel: Tunnel }) {
                   <td>{formatTimestamp(entry.modifiedAt)}</td>
                   <td onClick={(event) => event.stopPropagation()}><div className="file-row-actions">
                     <CopyButton value={entryPath} label="Copy path" iconOnly />
+                    {entry.kind === "file" && <button className="icon-button" type="button" title="Preview" aria-label={`Preview ${entry.name}`} onClick={() => setPreviewing({ entry, path: entryPath })}><Eye size={15} /></button>}
                     {entry.kind === "file" && <button className="icon-button" type="button" title="Download" aria-label={`Download ${entry.name}`} disabled={opening !== null} onClick={() => void download(entry)}>{opening === entryPath ? <RefreshCw size={15} className="spin-icon" /> : <Download size={15} />}</button>}
                   </div></td>
                 </tr>;
@@ -174,6 +181,14 @@ export function FileTransferPanel({ tunnel }: { tunnel: Tunnel }) {
       </tbody></table>
     </div>
     {data?.truncated && <p className="field-note">Only the first {data.entries.length.toLocaleString()} entries are shown. Type a path above to go straight to a folder.</p>}
+    {previewing && <RemoteFilePreview
+      tunnelId={tunnel.id}
+      path={previewing.path}
+      entry={previewing.entry}
+      downloading={opening !== null}
+      onDownload={() => void download(previewing.entry)}
+      onClose={() => setPreviewing(null)}
+    />}
     <Modal open={Boolean(replacing)} title="Replace existing files?" onClose={() => setReplacing(null)}>
       <div className="form-stack">
         <p className="field-note"><code>{replacing?.existing.join(", ")}</code> already exist{replacing?.existing.length === 1 ? "s" : ""} in <code>{replacing?.folder}</code>. Replacing cannot be undone.</p>

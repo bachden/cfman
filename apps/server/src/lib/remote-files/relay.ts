@@ -53,12 +53,13 @@ const listingReport = z.object({
   entries: z.array(z.object({
     name: z.string(),
     kind: z.enum(["folder", "file", "other"]),
+    hidden: z.boolean(),
     size: z.number().nullable(),
     modifiedMs: z.number().nullable()
   })).max(MAX_LISTED_ENTRIES)
 });
 const failureReport = z.object({ ok: z.literal(false), error: z.string() });
-const sendReport = z.object({ ok: z.literal(true), size: z.number().int().min(0), name: z.string().min(1) });
+const sendReport = z.object({ ok: z.literal(true), size: z.number().int().min(0), fileSize: z.number().int().min(0), name: z.string().min(1) });
 const receiveReport = z.object({ ok: z.literal(true), path: z.string() });
 
 export type RemoteListing = Omit<z.infer<typeof listingReport>, "ok">;
@@ -68,6 +69,8 @@ class Relay {
   readonly clientToken = createOpaqueToken();
   received = 0;
   size: number | null = null;
+  // Larger than size when only the start of the file was asked for.
+  fileSize: number | null = null;
   name = "";
   clientReady = false;
   listing: RemoteListing | null = null;
@@ -147,9 +150,17 @@ class Relay {
     if (this.sink || this.outcome) throw new RemoteFileError(409, "This transfer has already been started");
     this.sink = response;
     response.on("close", () => {
-      // An upload is only over once the machine reports the file in place.
-      if (this.kind === "download" && response.writableFinished && this.received === this.size) this.finish({ ok: true });
-      else if (!response.writableFinished) this.finish({ ok: false, error: this.kind === "download" ? "The download was stopped" : "The machine dropped the connection" });
+      // A reader that has every byte may hang up before this side has seen
+      // its own last write complete, so writableFinished cannot be what tells
+      // a finished transfer from a broken one. The byte count can.
+      if (this.received !== this.size) {
+        this.finish({ ok: false, error: this.kind === "download" ? "The download was stopped" : "The machine dropped the connection" });
+      } else if (this.kind === "download") {
+        this.finish({ ok: true });
+      } else if (!this.outcome) {
+        // An upload is only over once the machine reports the file in place.
+        this.expireAfter(FINISH_WAIT_MS, "The machine did not confirm that it saved the file");
+      }
     });
     response.on("error", () => undefined);
     response.writeHead(200, {
@@ -234,6 +245,7 @@ class Relay {
         path: printable(this.remotePath),
         ...(this.storagePath === null ? {} : { storagePath: this.storagePath }),
         size: this.size,
+        ...(this.fileSize === null || this.fileSize === this.size ? {} : { fileSize: this.fileSize }),
         transferred: this.received,
         status: outcome.ok ? "succeeded" : "failed",
         ...(outcome.ok ? {} : { error: printable(outcome.error) })
@@ -303,9 +315,9 @@ export async function listRemoteFolder(tunnelId: string, path: string, requester
   return relay.listing!;
 }
 
-export async function prepareDownload(tunnelId: string, path: string, requester: Requester): Promise<Relay> {
+export async function prepareDownload(tunnelId: string, path: string, requester: Requester, limit?: number): Promise<Relay> {
   const relay = new Relay("download", tunnelId, path, requester);
-  await start(relay, { kind: "send", path });
+  await start(relay, { kind: "send", path, limit });
   return relay;
 }
 
@@ -375,6 +387,7 @@ export function acceptMachineReport(relay: Relay, body: unknown): void {
     const report = sendReport.parse(body);
     if (relay.size !== null) return;
     relay.size = report.size;
+    relay.fileSize = report.fileSize;
     relay.name = report.name;
     relay.markAnswered();
   } else {

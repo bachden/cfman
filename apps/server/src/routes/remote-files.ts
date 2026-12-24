@@ -21,7 +21,7 @@ const tunnelParams = z.object({ id: z.string().uuid() });
 const tokenParams = z.object({ token: z.string().min(1).max(100) });
 const remotePath = z.string().max(4_000).refine((value) => !value.includes("\0"), "A path cannot contain a null character");
 const listQuery = z.object({ path: remotePath.default("") });
-const downloadBody = z.object({ path: remotePath.min(1) });
+const downloadBody = z.object({ path: remotePath.min(1), limit: z.number().int().min(1).optional() });
 const uploadBody = z.object({
   folder: remotePath.min(1),
   name: z.string().min(1).max(255).refine((value) => !/[/\\\0]/.test(value) && value !== "." && value !== "..", "Not a valid file name"),
@@ -58,9 +58,10 @@ export async function remoteFileRoutes(app: FastifyInstance): Promise<void> {
   // download later. The bytes then move through the URL they return.
   app.post("/api/tunnels/:id/remote-files/downloads", { preHandler: requireAuth }, async (request, reply) => {
     const { id } = tunnelParams.parse(request.params);
-    const relay = await prepareDownload(id, downloadBody.parse(request.body).path, requester(request));
+    const body = downloadBody.parse(request.body);
+    const relay = await prepareDownload(id, body.path, requester(request), body.limit);
     const path = `/api/public/remote-files/transfers/${relay.clientToken}/content`;
-    return reply.code(201).send({ name: relay.name, size: relay.size, path, url: `${await getPublicBaseUrl()}${path}` });
+    return reply.code(201).send({ name: relay.name, size: relay.size, fileSize: relay.fileSize, path, url: `${await getPublicBaseUrl()}${path}` });
   });
 
   app.post("/api/tunnels/:id/remote-files/uploads", { preHandler: requireAuth }, async (request, reply) => {
