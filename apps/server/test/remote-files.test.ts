@@ -111,6 +111,8 @@ test("a folder on the machine is listed, and needs a signed-in operator", async 
   await mkdir(join(folder, "sub"), { recursive: true });
   await writeFile(join(folder, "báo cáo 'q1'.txt"), "hello");
   await writeFile(join(folder, ".env"), "");
+  await chmod(join(folder, "báo cáo 'q1'.txt"), 0o640);
+  await chmod(join(folder, "sub"), 0o755);
   const listing = await call("GET", `/api/tunnels/${tunnelId}/remote-files?path=${encodeURIComponent(folder)}`);
   assert.equal(listing.status, 200, JSON.stringify(listing.body));
   assert.equal(listing.body.path, folder);
@@ -120,6 +122,8 @@ test("a folder on the machine is listed, and needs a signed-in operator", async 
   assert.deepEqual(listing.body.entries.filter((entry: { hidden: boolean }) => entry.hidden).map((entry: { name: string }) => entry.name), [".env"]);
   assert.equal(file.name.normalize("NFC"), "báo cáo 'q1'.txt");
   assert.equal(file.size, 5);
+  assert.equal(file.mode, "-rw-r-----");
+  assert.equal(listing.body.entries.find((entry: { name: string }) => entry.name === "sub").mode, "drwxr-xr-x");
   assert.ok(Math.abs(Date.parse(file.modifiedAt) - Date.now()) < 60_000);
   assert.ok(listing.body.entries.some((entry: { name: string; kind: string }) => entry.name === "sub" && entry.kind === "folder"));
 

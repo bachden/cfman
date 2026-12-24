@@ -78,7 +78,7 @@ def listing():
                     continue
             kind = "folder" if stat.S_ISDIR(info.st_mode) else "file" if stat.S_ISREG(info.st_mode) else "other"
             hidden = entry.name.startswith(".") or bool(getattr(info, "st_flags", 0) & stat.UF_HIDDEN)
-            entries.append({"name": entry.name, "kind": kind, "hidden": hidden, "size": info.st_size if kind == "file" else None, "modifiedMs": int(info.st_mtime * 1000)})
+            entries.append({"name": entry.name, "kind": kind, "hidden": hidden, "size": info.st_size if kind == "file" else None, "modifiedMs": int(info.st_mtime * 1000), "mode": stat.filemode(info.st_mode)})
     entries.sort(key=lambda item: item["name"])
     limit = JOB["maxEntries"]
     return {"ok": True, "path": path, "parent": None if path == "/" else os.path.dirname(path), "separator": "/", "truncated": len(entries) > limit, "entries": entries[:limit]}

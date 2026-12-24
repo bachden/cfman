@@ -1,6 +1,6 @@
 import { api, ApiError } from "./api";
 
-export type RemoteEntry = { name: string; kind: "folder" | "file" | "other"; hidden: boolean; size: number | null; modifiedAt: string | null };
+export type RemoteEntry = { name: string; kind: "folder" | "file" | "other"; hidden: boolean; size: number | null; modifiedAt: string | null; mode: string | null };
 export type RemoteListing = { path: string; parent: string | null; separator: string; truncated: boolean; entries: RemoteEntry[] };
 type PreparedTransfer = { name: string; size: number; path: string; url: string };
 type TransferState = { received: number; size: number; done: boolean; path?: string };

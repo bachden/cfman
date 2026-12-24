@@ -55,7 +55,9 @@ const listingReport = z.object({
     kind: z.enum(["folder", "file", "other"]),
     hidden: z.boolean(),
     size: z.number().nullable(),
-    modifiedMs: z.number().nullable()
+    modifiedMs: z.number().nullable(),
+    // As ls prints it, e.g. -rw-r--r--. Windows has no equivalent and omits it.
+    mode: z.string().max(16).nullable().default(null)
   })).max(MAX_LISTED_ENTRIES)
 });
 const failureReport = z.object({ ok: z.literal(false), error: z.string() });

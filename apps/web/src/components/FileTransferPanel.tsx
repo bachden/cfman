@@ -52,6 +52,8 @@ export function FileTransferPanel({ tunnel }: { tunnel: Tunnel }) {
 
   const navigate = (next: string) => { setSearch(""); setPath(next); };
   const separator = data?.separator ?? "/";
+  const showMode = Boolean(data) && separator === "/";
+  const columns = showMode ? 5 : 4;
   // The Windows drive list is not a folder, so nothing can be put there.
   const folder = data?.path ?? "";
   const pathOf = (entry: RemoteEntry) => !folder ? entry.name : folder.endsWith(separator) ? folder + entry.name : folder + separator + entry.name;
@@ -157,13 +159,13 @@ export function FileTransferPanel({ tunnel }: { tunnel: Tunnel }) {
       onDragLeave={() => setDropActive(false)}
       onDrop={onDrop}
     >
-      <table><thead><tr><th>Name</th><th>Size</th><th>Modified</th><th aria-label="Actions" /></tr></thead><tbody>
+      <table><thead><tr><th>Name</th><th>Size</th><th>Modified</th>{showMode && <th>Permissions</th>}<th aria-label="Actions" /></tr></thead><tbody>
         {isLoading
-          ? <tr><td colSpan={4}><div className="quiet-empty">Asking the machine for this folder...</div></td></tr>
+          ? <tr><td colSpan={columns}><div className="quiet-empty">Asking the machine for this folder...</div></td></tr>
           : error
-            ? <tr><td colSpan={4}><div className="quiet-empty">{error instanceof ApiError || error instanceof Error ? error.message : "Unable to read this folder"}{path && <> <button className="button button-secondary button-small" type="button" onClick={() => navigate("")}>Back to the top</button></>}</div></td></tr>
+            ? <tr><td colSpan={columns}><div className="quiet-empty">{error instanceof ApiError || error instanceof Error ? error.message : "Unable to read this folder"}{path && <> <button className="button button-secondary button-small" type="button" onClick={() => navigate("")}>Back to the top</button></>}</div></td></tr>
             : visible.length === 0
-              ? <tr><td colSpan={4}><div className="quiet-empty">{term ? "Nothing in this folder matches." : hiddenCount ? `This folder only has hidden files (${hiddenCount}).` : "This folder is empty. Drop files here to send them."}</div></td></tr>
+              ? <tr><td colSpan={columns}><div className="quiet-empty">{term ? "Nothing in this folder matches." : hiddenCount ? `This folder only has hidden files (${hiddenCount}).` : "This folder is empty. Drop files here to send them."}</div></td></tr>
               : visible.map((entry) => {
                 const entryPath = pathOf(entry);
                 const open = () => { if (entry.kind === "folder") navigate(entryPath); };
@@ -171,6 +173,7 @@ export function FileTransferPanel({ tunnel }: { tunnel: Tunnel }) {
                   <td><div className="primary-cell file-name-cell"><strong>{entry.kind === "folder" ? <Folder size={14} className="file-folder-icon" /> : <FileIcon size={14} className="file-file-icon" />}{entry.name}</strong></div></td>
                   <td>{formatSize(entry.size)}</td>
                   <td>{formatTimestamp(entry.modifiedAt)}</td>
+                  {showMode && <td className="remote-file-mode">{entry.mode ?? "-"}</td>}
                   <td onClick={(event) => event.stopPropagation()}><div className="file-row-actions">
                     <CopyButton value={entryPath} label="Copy path" iconOnly />
                     {entry.kind === "file" && <button className="icon-button" type="button" title="Preview" aria-label={`Preview ${entry.name}`} onClick={() => setPreviewing({ entry, path: entryPath })}><Eye size={15} /></button>}
