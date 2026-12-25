@@ -50,11 +50,14 @@ code, pre, .mono, .mono-input { font-family: var(--code-font-family); }
 .sidebar nav a:hover { background: #202c25; color: white; }
 .sidebar nav a.active { color: white; background: #26362d; border-color: #35473c; }
 .sidebar nav a.active svg { color: #59c79f; }
-.sidebar-user { margin: auto 14px 16px; border-top: 1px solid #2b372f; padding: 16px 4px 0; display: flex; align-items: center; gap: 10px; }
+.sidebar-user { margin: auto 10px 12px; border-top: 1px solid #2b372f; padding-top: 12px; }
+.sidebar-user a { display: flex; align-items: center; gap: 10px; padding: 7px 8px; color: white; border: 1px solid transparent; border-radius: 5px; }
+.sidebar-user a:hover { background: #202c25; }
+.sidebar-user a.active { background: #26362d; border-color: #35473c; }
 .avatar { width: 31px; height: 31px; display: grid; place-items: center; background: #dcebe3; color: #1a4e39; border-radius: 50%; font-size: 12px; font-weight: 800; }
-.sidebar-user div { display: flex; flex-direction: column; gap: 2px; }
+.sidebar-user a > div { display: flex; flex-direction: column; gap: 2px; }
 .sidebar-user strong { font-size: 12px; }
-.sidebar-user div span { font-size: 10px; color: var(--sidebar-muted); }
+.sidebar-user a > div span { font-size: 10px; color: var(--sidebar-muted); }
 .main-frame { min-height: 100vh; margin-left: 236px; }
 .main-frame main { min-height: 100vh; }
 .mobile-header { display: none; }

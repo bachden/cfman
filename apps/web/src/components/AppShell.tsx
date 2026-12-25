@@ -29,7 +29,7 @@ const navigation = [
   { to: "/files", label: "Files", icon: FolderOpen, staff: true },
   { to: "/users", label: "Users", icon: Users },
   { to: "/audit", label: "Audit log", icon: ScrollText },
-  { to: "/settings", label: "Settings", icon: Settings, staff: true }
+  { to: "/settings", label: "Settings", icon: Settings }
 ];
 
 export function AppShell({ children }: { children: ReactNode }) {
@@ -68,7 +68,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </NavLink>
           ))}
         </nav>
-        <div className="sidebar-user"><span className="avatar">{username.slice(0, 1).toUpperCase()}</span><div><strong>{username}</strong><span>{ROLE_LABELS[role]}</span></div></div>
+        <div className="sidebar-user"><NavLink to="/profile" title="My profile" onClick={() => setMenuOpen(false)}><span className="avatar">{username.slice(0, 1).toUpperCase()}</span><div><strong>{username}</strong><span>{ROLE_LABELS[role]}</span></div></NavLink></div>
       </aside>
       <div className="main-frame">
         <header className="mobile-header">

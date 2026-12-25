@@ -157,7 +157,7 @@ npm run dev
 | Admin | Everything except adding, removing, or resetting admins and the owner. |
 | Staff | The tunnels an owner or admin gives them, and the file store. |
 
-Manage accounts under **Users**. The owner can transfer ownership to any other user, and becomes an admin by doing so.
+Manage accounts under **Users**. Everyone changes their own password and signs out under **My profile**, opened from their name at the bottom of the sidebar. The owner can transfer ownership to any other user, and becomes an admin by doing so.
 
 On a tunnel they were given, staff can view it, run saved and inline scripts, transfer files, verify endpoints, and open browser RDP or SSH. They cannot add, delete, enroll, upgrade, or reconfigure tunnels. Browser RDP and SSH are also guarded by Cloudflare Access, so a staff member's email has to be among the account's operator emails.
 
@@ -285,7 +285,7 @@ If Cloudflare is still propagating a newly-created RDP hostname, the UI keeps re
 
 ## MCP server
 
-CFMan can expose its control-plane capabilities to AI agents over the MCP Streamable HTTP transport. Open **Settings**, enable **MCP server**, and save the generated token immediately. The full token is shown only when it is first issued or rotated; PostgreSQL stores only its SHA-256 hash.
+CFMan can expose its control-plane capabilities to AI agents over the MCP Streamable HTTP transport. Open **My profile** (your name at the bottom of the sidebar) as an owner or admin, enable **MCP server**, and save the generated token immediately. The full token is shown only when it is first issued or rotated; PostgreSQL stores only its SHA-256 hash.
 
 The endpoint follows the configured public base URL:
 
