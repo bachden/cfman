@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Braces, Cloud, FolderOpen, Globe2, HardDrive, Save, Sparkles } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { Braces, Cloud, FolderOpen, Globe2, HardDrive, Plus, Sparkles, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
-import { ApiError, api } from "../api";
+import { api } from "../api";
 import { FieldHelp } from "../components/FieldHelp";
-import { AddVariableButton, ExecutionVariablesEditor } from "../components/ExecutionVariablesEditor";
+import { InlineEdit, InlineField } from "../components/InlineEdit";
 import { PageHeader } from "../components/PageHeader";
 import { BRAND_ICON_COMPONENTS, BRAND_ICON_OPTIONS } from "../components/brand-icons";
 import type { AppSettings, Branding, ExecutionVariables, FileStorageInfo } from "../types";
@@ -14,122 +15,194 @@ import type { AppSettings, Branding, ExecutionVariables, FileStorageInfo } from 
 const MIN_UPLOAD_MB = 1;
 const MAX_UPLOAD_MB = 20_480;
 
+type SettingsResponse = { settings: AppSettings };
+
+const TABS = [
+  { id: "access", label: "Public access" },
+  { id: "branding", label: "Branding" },
+  { id: "files", label: "File storage" },
+  { id: "variables", label: "Global environment variables" }
+] as const;
+
+const fetchSettings = () => api.get<SettingsResponse>("/api/settings");
+
 export function SettingsPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = TABS.find((item) => item.id === searchParams.get("tab"))?.id ?? TABS[0].id;
+  const { data, error } = useQuery({ queryKey: ["settings"], queryFn: fetchSettings });
+  const settings = data?.settings;
+
+  return <div className="page settings-page">
+    <PageHeader title="Settings" eyebrow="System" />
+    <div className="page-tabs settings-tabs" role="tablist" aria-label="Settings sections">
+      {TABS.map(({ id, label }) => <button key={id} type="button" role="tab" id={`settings-tab-${id}`} aria-selected={tab === id} aria-controls={`settings-panel-${id}`} className={tab === id ? "active" : undefined} onClick={() => setSearchParams(id === TABS[0].id ? {} : { tab: id }, { replace: true })}>{label}</button>)}
+    </div>
+    {!settings && (error ? <div className="form-error">{error.message}</div> : <div className="quiet-empty">Loading settings...</div>)}
+    {/* Every panel stays mounted, so switching tabs keeps an edit in progress. */}
+    {settings && TABS.map(({ id }) => <section key={id} className="settings-section" role="tabpanel" id={`settings-panel-${id}`} aria-labelledby={`settings-tab-${id}`} hidden={tab !== id}>
+      {id === "access" && <PublicAccessPanel settings={settings} />}
+      {id === "branding" && <BrandingPanel branding={settings.branding} />}
+      {id === "files" && <FileStoragePanel fileStorage={settings.fileStorage} />}
+      {id === "variables" && <VariablesPanel variables={settings.executionVariables} />}
+    </section>)}
+  </div>;
+}
+
+function PublicAccessPanel({ settings }: { settings: AppSettings }) {
   const queryClient = useQueryClient();
-  const [settingsError, setSettingsError] = useState("");
-  const [globalVariables, setGlobalVariables] = useState<ExecutionVariables>({});
-  const { data: settingsData, isLoading: settingsLoading } = useQuery({
-    queryKey: ["settings"],
-    queryFn: () => api.get<{ settings: AppSettings }>("/api/settings")
-  });
-  const updateSettings = useMutation({
-    mutationFn: (body: Pick<AppSettings, "publicBaseUrl">) => api.put<{ settings: AppSettings }>("/api/settings", body),
+  const save = useMutation({
+    mutationFn: (publicBaseUrl: string) => api.put<SettingsResponse>("/api/settings", { publicBaseUrl }),
     onSuccess: (data) => {
       queryClient.setQueryData(["settings"], data);
-      setSettingsError("");
       toast.success("Public base URL updated");
-    },
-    onError: (requestError) => setSettingsError(requestError instanceof ApiError ? requestError.message : "Unable to update public base URL")
+    }
   });
-  useEffect(() => { if (settingsData?.settings.executionVariables) setGlobalVariables(settingsData.settings.executionVariables); }, [settingsData?.settings.executionVariables]);
-  const fileStorage = settingsData?.settings.fileStorage;
-  const storedMaxUploadMb = fileStorage ? Math.round(fileStorage.maxUploadBytes / (1024 * 1024)) : null;
-  const [maxUploadMb, setMaxUploadMb] = useState("");
-  useEffect(() => { if (storedMaxUploadMb !== null) setMaxUploadMb(String(storedMaxUploadMb)); }, [storedMaxUploadMb]);
-  const parsedMaxUploadMb = Number(maxUploadMb);
-  const maxUploadChanged = Number.isInteger(parsedMaxUploadMb)
-    && parsedMaxUploadMb >= MIN_UPLOAD_MB
-    && parsedMaxUploadMb <= MAX_UPLOAD_MB
-    && parsedMaxUploadMb !== storedMaxUploadMb;
-  const updateFileStorage = useMutation({
-    mutationFn: () => api.put<{ fileStorage: FileStorageInfo }>("/api/settings/file-storage", { maxUploadMb: parsedMaxUploadMb }),
+  return <>
+    <header><span><Globe2 size={19} /></span><div><h2>Public access</h2></div></header>
+    <div className="settings-form">
+      <InlineField label="Public base URL" help={<FieldHelp text="The HTTPS origin reachable from tunnel machines. Enrollment commands, installer callback URLs, and the MCP endpoint use this value. Enter a full origin without a path." />}>
+        <InlineEdit label="public base URL" value={settings.publicBaseUrl} display={settings.publicBaseUrl} saveUnchanged={!settings.configured} onSave={save.mutateAsync}>
+          {(draft, setDraft) => <input type="url" aria-label="Public base URL" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="https://cfman.example.com" required />}
+        </InlineEdit>
+      </InlineField>
+    </div>
+  </>;
+}
+
+function BrandingPanel({ branding }: { branding: Branding }) {
+  const queryClient = useQueryClient();
+  // The API replaces the whole branding, so one field is saved on top of the
+  // stored values, and the scope keeps two saves from overwriting each other.
+  const save = useMutation({
+    scope: { id: "settings-branding" },
+    mutationFn: async (patch: Partial<Branding>) => {
+      const { settings } = await fetchSettings();
+      return api.put<{ branding: Branding }>("/api/settings/branding", { ...settings.branding, ...patch });
+    },
+    onSuccess: (data) => {
+      queryClient.setQueryData<SettingsResponse>(["settings"], (current) => current ? { settings: { ...current.settings, branding: data.branding } } : current);
+      toast.success("Branding updated");
+    }
+  });
+  const CurrentIcon = BRAND_ICON_COMPONENTS[branding.icon];
+  return <>
+    <header><span><Sparkles size={19} /></span><div><h2>Branding</h2></div></header>
+    <div className="settings-form">
+      <InlineField label="Icon" help={<FieldHelp text="Shown at the top of the sidebar and as the browser tab icon." />}>
+        <InlineEdit label="icon" value={branding.icon} display={<CurrentIcon size={20} />} onSave={(icon) => save.mutateAsync({ icon })}>
+          {(draft, setDraft) => <div className="branding-icon-picker">
+            {BRAND_ICON_OPTIONS.map((option) => {
+              const OptionIcon = BRAND_ICON_COMPONENTS[option];
+              return <button key={option} type="button" className={`branding-icon-option ${draft === option ? "active" : ""}`} aria-label={`Use ${option} icon`} aria-pressed={draft === option} onClick={() => setDraft(option)}><OptionIcon size={17} /></button>;
+            })}
+          </div>}
+        </InlineEdit>
+      </InlineField>
+      <InlineField label="Title" help={<FieldHelp text="Shown next to the icon at the top of the sidebar on every page. Keep it short." />}>
+        <InlineEdit label="title" value={branding.title} display={branding.title} onSave={(title) => save.mutateAsync({ title })}>
+          {(draft, setDraft) => <input aria-label="Title" value={draft} maxLength={40} onChange={(event) => setDraft(event.target.value)} placeholder="CFMan" required />}
+        </InlineEdit>
+      </InlineField>
+      <InlineField label="Subtitle" help={<FieldHelp text="A short tagline shown under the title in the sidebar." />}>
+        <InlineEdit label="subtitle" value={branding.subtitle} display={branding.subtitle} onSave={(subtitle) => save.mutateAsync({ subtitle })}>
+          {(draft, setDraft) => <input aria-label="Subtitle" value={draft} maxLength={80} onChange={(event) => setDraft(event.target.value)} placeholder="Easy Cloudflare tunnels" required />}
+        </InlineEdit>
+      </InlineField>
+    </div>
+  </>;
+}
+
+function FileStoragePanel({ fileStorage }: { fileStorage: FileStorageInfo }) {
+  const queryClient = useQueryClient();
+  const maxUploadMb = Math.round(fileStorage.maxUploadBytes / (1024 * 1024));
+  const save = useMutation({
+    mutationFn: (value: string) => api.put<{ fileStorage: FileStorageInfo }>("/api/settings/file-storage", { maxUploadMb: Number(value) }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
       // The Files page reads the limit from its own listing response, so its
       // client-side pre-check has to be refetched too.
       await queryClient.invalidateQueries({ queryKey: ["files"] });
       toast.success("Upload limit updated");
-    },
-    onError: (error) => toast.error(error instanceof Error ? error.message : "Unable to update the upload limit")
+    }
   });
-  const [branding, setBranding] = useState<Branding | null>(null);
-  useEffect(() => { if (settingsData?.settings.branding) setBranding(settingsData.settings.branding); }, [settingsData?.settings.branding]);
-  const updateBranding = useMutation({
-    mutationFn: () => api.put<{ branding: Branding }>("/api/settings/branding", branding),
-    onSuccess: (data) => {
-      queryClient.setQueryData<{ settings: AppSettings }>(["settings"], (current) => current ? { settings: { ...current.settings, branding: data.branding } } : current);
-      toast.success("Branding updated");
+  return <>
+    <header><span><FolderOpen size={19} /></span><div className="settings-heading-copy"><h2>File storage</h2><small>Which storage is in use, and where it lives, comes from the service environment and cannot be changed here - so a path means the same thing to the webapp, an automation script, and an enrolled machine no matter what is behind it. The upload limit is set here.</small></div></header>
+    <div className="settings-form">
+      <div className="file-storage-summary">
+        <div>
+          <span className="file-storage-chip">
+            {fileStorage.driver === "s3" ? <Cloud size={13} /> : <HardDrive size={13} />}
+            {fileStorage.driver === "s3" ? "S3-compatible bucket" : "Local directory"}
+          </span>
+          {!fileStorage.configured && <span className="file-storage-summary-error">{fileStorage.error}</span>}
+        </div>
+        <dl>
+          <div><dt>Machine upload folder <FieldHelp text="An enrolled machine can read the whole store but may only write inside this folder, derived from its tunnel's tenant code and tunnel code. Scripts receive the resolved path as CFMAN_FILES_UPLOAD_ROOT." /></dt><dd><code>{fileStorage.tunnelUploadPrefix}/&lt;tenant code&gt;/&lt;tunnel code&gt;/</code></dd></div>
+        </dl>
+      </div>
+      <InlineField label="Maximum upload size per file" help={<FieldHelp text="Applies to every upload: the Files page, the API, and a script pushing a file from an enrolled machine. An upload past the limit is refused on its declared size before any of it is stored. Takes effect immediately; no restart." />}>
+        <InlineEdit label="maximum upload size" value={String(maxUploadMb)} display={`${maxUploadMb} MB`} onSave={save.mutateAsync}>
+          {(draft, setDraft) => <><input className="inline-edit-number" aria-label="Maximum upload size in MB" type="number" min={MIN_UPLOAD_MB} max={MAX_UPLOAD_MB} step={1} value={draft} onChange={(event) => setDraft(event.target.value)} required /><span className="inline-edit-unit">MB</span></>}
+        </InlineEdit>
+      </InlineField>
+    </div>
+  </>;
+}
+
+type VariableDraft = { name: string; value: string; remove: boolean };
+
+function VariablesPanel({ variables }: { variables: ExecutionVariables }) {
+  const queryClient = useQueryClient();
+  const [adding, setAdding] = useState(false);
+  // Saved like branding: one row on top of the stored set, one save at a time.
+  const save = useMutation({
+    scope: { id: "settings-variables" },
+    mutationFn: async ({ previousName, draft }: { previousName: string | null; draft: VariableDraft }) => {
+      const { settings } = await fetchSettings();
+      const name = draft.name.trim().toUpperCase();
+      const entries = Object.entries(settings.executionVariables);
+      let next: [string, string][];
+      if (draft.remove) {
+        next = entries.filter(([entryName]) => entryName !== previousName);
+      } else {
+        if (name !== previousName && name in settings.executionVariables) throw new Error(`${name} already exists`);
+        next = entries.some(([entryName]) => entryName === previousName)
+          ? entries.map(([entryName, value]) => entryName === previousName ? [name, draft.value] : [entryName, value])
+          : [...entries, [name, draft.value]];
+      }
+      return api.put<{ variables: ExecutionVariables }>("/api/settings/execution-variables", { variables: Object.fromEntries(next) });
     },
-    onError: (requestError) => toast.error(requestError instanceof ApiError ? requestError.message : "Unable to update branding")
-  });
-  const updateExecutionVariables = useMutation({
-    mutationFn: () => api.put<{ variables: ExecutionVariables }>("/api/settings/execution-variables", { variables: globalVariables }),
-    onSuccess: async () => {
+    onSuccess: async (_data, { draft }) => {
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
-      toast.success("Global environment variables updated");
-    },
-    onError: (requestError) => toast.error(requestError instanceof Error ? requestError.message : "Unable to update global environment variables")
+      toast.success(draft.remove ? "Variable removed" : "Variable saved");
+    }
   });
-  const submitSettings = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    updateSettings.mutate({ publicBaseUrl: form.get("publicBaseUrl")?.toString() ?? "" });
-  };
-  return <div className="page settings-page">
-    <PageHeader title="Settings" eyebrow="System" />
-    <section className="settings-section">
-      <header><span><Globe2 size={19} /></span><div><h2>Public access</h2></div></header>
-      <form className="settings-form" key={settingsData?.settings.publicBaseUrl} onSubmit={submitSettings}>
-        {settingsError && <div className="form-error">{settingsError}</div>}
-        <label className="field"><span className="field-label">Public base URL <FieldHelp text="The HTTPS origin reachable from tunnel machines. Enrollment commands, installer callback URLs, and the MCP endpoint use this value. Enter a full origin without a path." /></span><input name="publicBaseUrl" defaultValue={settingsData?.settings.publicBaseUrl ?? ""} placeholder="https://cfman.example.com" disabled={settingsLoading} required /></label>
-        <button className="button button-primary" disabled={settingsLoading || updateSettings.isPending}><Save size={15} />{updateSettings.isPending ? "Saving..." : "Save URL"}</button>
-      </form>
-    </section>
+  const entries = Object.entries(variables);
+  return <>
+    <header><span><Braces size={19} /></span><div className="settings-heading-copy"><h2>Global environment variables</h2><small>Inherited by every saved and inline script execution. Account, zone, tunnel, computer, and run overrides take precedence.</small></div><button className="button button-secondary button-small" type="button" disabled={adding} onClick={() => setAdding(true)}><Plus size={14} />Variable</button></header>
+    <div className="inline-variable-list">
+      {!entries.length && !adding && <div className="quiet-empty">No variables configured at this scope.</div>}
+      {entries.map(([name, value]) => <VariableRow key={name} name={name} value={value} onSave={(draft) => save.mutateAsync({ previousName: name, draft })} />)}
+      {adding && <VariableRow name={null} value="" onSave={(draft) => save.mutateAsync({ previousName: null, draft })} onClose={() => setAdding(false)} />}
+    </div>
+  </>;
+}
 
-    <section className="settings-section">
-      <header><span><Sparkles size={19} /></span><div><h2>Branding</h2></div></header>
-      <div className="settings-form branding-settings-form">
-        <div className="branding-icon-picker">
-          {BRAND_ICON_OPTIONS.map((option) => {
-            const OptionIcon = BRAND_ICON_COMPONENTS[option];
-            return <button key={option} type="button" className={`branding-icon-option ${branding?.icon === option ? "active" : ""}`} aria-label={`Use ${option} icon`} aria-pressed={branding?.icon === option} onClick={() => setBranding((current) => current ? { ...current, icon: option } : current)}><OptionIcon size={17} /></button>;
-          })}
-        </div>
-        <label className="field"><span className="field-label">Title <FieldHelp text="Shown next to the icon at the top of the sidebar on every page. Keep it short." /></span><input value={branding?.title ?? ""} maxLength={40} onChange={(event) => setBranding((current) => current ? { ...current, title: event.target.value } : current)} placeholder="CFMan" /></label>
-        <label className="field"><span className="field-label">Subtitle <FieldHelp text="A short tagline shown under the title in the sidebar." /></span><input value={branding?.subtitle ?? ""} maxLength={80} onChange={(event) => setBranding((current) => current ? { ...current, subtitle: event.target.value } : current)} placeholder="Easy Cloudflare tunnels" /></label>
-        <div className="form-actions"><button className="button button-primary" type="button" disabled={!branding || updateBranding.isPending} onClick={() => updateBranding.mutate()}><Save size={15} />{updateBranding.isPending ? "Saving..." : "Save branding"}</button></div>
-      </div>
-    </section>
-
-    <section className="settings-section">
-      <header><span><FolderOpen size={19} /></span><div className="settings-heading-copy"><h2>File storage</h2><small>Which storage is in use, and where it lives, comes from the service environment and cannot be changed here - so a path means the same thing to the webapp, an automation script, and an enrolled machine no matter what is behind it. The upload limit is set here.</small></div></header>
-      <div className="settings-form">
-        <div className="file-storage-summary">
-          <div>
-            <span className="file-storage-chip">
-              {fileStorage?.driver === "s3" ? <Cloud size={13} /> : <HardDrive size={13} />}
-              {fileStorage ? (fileStorage.driver === "s3" ? "S3-compatible bucket" : "Local directory") : "Loading..."}
-            </span>
-            {fileStorage && !fileStorage.configured && <span className="file-storage-summary-error">{fileStorage.error}</span>}
-          </div>
-          {fileStorage && <dl>
-            <div><dt>Machine upload folder <FieldHelp text="An enrolled machine can read the whole store but may only write inside this folder, derived from its tunnel's tenant code and tunnel code. Scripts receive the resolved path as CFMAN_FILES_UPLOAD_ROOT." /></dt><dd><code>{fileStorage.tunnelUploadPrefix}/&lt;tenant code&gt;/&lt;tunnel code&gt;/</code></dd></div>
-          </dl>}
-        </div>
-        <label className="field file-storage-limit-field">
-          <span className="field-label">Maximum upload size (MB per file) <FieldHelp text="Applies to every upload: the Files page, the API, and a script pushing a file from an enrolled machine. An upload past the limit is refused on its declared size before any of it is stored. Takes effect immediately; no restart." /></span>
-          <input type="number" min={MIN_UPLOAD_MB} max={MAX_UPLOAD_MB} step={1} value={maxUploadMb} onChange={(event) => setMaxUploadMb(event.target.value)} disabled={settingsLoading} />
-        </label>
-        <div className="form-actions">
-          <span>{storedMaxUploadMb !== null && Number(maxUploadMb) !== storedMaxUploadMb ? `Saved value: ${storedMaxUploadMb} MB` : "\u00a0"}</span>
-          <button className="button button-primary" type="button" disabled={!maxUploadChanged || updateFileStorage.isPending} onClick={() => updateFileStorage.mutate()}><Save size={15} />{updateFileStorage.isPending ? "Saving..." : "Save upload limit"}</button>
-        </div>
-      </div>
-    </section>
-
-    <section className="settings-section execution-variable-settings-section">
-      <header><span><Braces size={19} /></span><div className="settings-heading-copy"><h2>Global environment variables</h2><small>Inherited by every saved and inline script execution. Account, zone, tunnel, computer, and run overrides take precedence.</small></div></header>
-      <div className="settings-form execution-variable-settings-body"><ExecutionVariablesEditor variables={globalVariables} savedVariables={settingsData?.settings.executionVariables ?? {}} onChange={setGlobalVariables} /><div className="form-actions"><AddVariableButton variables={globalVariables} onChange={setGlobalVariables} /><button className="button button-primary" type="button" disabled={settingsLoading || updateExecutionVariables.isPending} onClick={() => updateExecutionVariables.mutate()}><Save size={15} />{updateExecutionVariables.isPending ? "Saving..." : "Save variables"}</button></div></div>
-    </section>
-  </div>;
+function VariableRow({ name, value, onSave, onClose }: { name: string | null; value: string; onSave: (draft: VariableDraft) => Promise<unknown>; onClose?: () => void }) {
+  return <InlineEdit
+    label={name ?? "new variable"}
+    value={{ name: name ?? "", value, remove: false }}
+    display={<span className="inline-variable"><code>{name}</code><span>{value || "—"}</span></span>}
+    defaultOpen={name === null}
+    onSave={onSave}
+    onClose={onClose}
+  >
+    {(draft, setDraft) => draft.remove
+      ? <span className="inline-variable-remove">Remove <code>{name}</code>? Scripts stop receiving it right away.</span>
+      : <div className="inline-variable">
+        <input className="mono-input" aria-label="Variable name" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value.toUpperCase() })} pattern="[A-Z_][A-Z0-9_]*" title="Letters, digits and underscores, not starting with a digit" placeholder="NAME" required />
+        <div><input aria-label="Variable value" value={draft.value} onChange={(event) => setDraft({ ...draft, value: event.target.value })} placeholder="Value" />
+          {name !== null && <button className="icon-button account-delete" type="button" title={`Remove ${name}`} aria-label={`Remove ${name}`} onClick={() => setDraft({ ...draft, remove: true })}><Trash2 size={15} /></button>}</div>
+      </div>}
+  </InlineEdit>;
 }

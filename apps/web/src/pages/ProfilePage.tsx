@@ -1,11 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound, LogOut, RefreshCw, ServerCog, ShieldCheck } from "lucide-react";
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { toast } from "sonner";
 import { ApiError, api } from "../api";
 import { CopyButton } from "../components/CopyButton";
 import { ROLE_LABELS, useCurrentUser } from "../components/CurrentUser";
 import { FieldHelp } from "../components/FieldHelp";
+import { InlineEdit } from "../components/InlineEdit";
 import { PageHeader } from "../components/PageHeader";
 import type { AppSettings } from "../types";
 
@@ -125,23 +127,18 @@ http_headers = { Authorization = "Bearer ${MCP_TOKEN_REF}" }`
   }
 ];
 
+const EMPTY_PASSWORDS = { currentPassword: "", newPassword: "", confirmPassword: "" };
+
 export function ProfilePage({ onLogout, onPasswordChanged }: { onLogout: () => void; onPasswordChanged: () => void }) {
   const user = useCurrentUser();
-  const [error, setError] = useState("");
+  const location = useLocation();
   const changePassword = useMutation({
-    mutationFn: (body: unknown) => api.post("/api/auth/change-password", body),
-    onSuccess: () => { toast.success("Password changed"); onPasswordChanged(); setError(""); },
-    onError: (requestError) => setError(requestError instanceof ApiError ? requestError.message : "Unable to change password")
+    mutationFn: ({ confirmPassword, ...body }: typeof EMPTY_PASSWORDS) => {
+      if (body.newPassword !== confirmPassword) throw new Error("New passwords do not match");
+      return api.post("/api/auth/change-password", body);
+    },
+    onSuccess: () => { toast.success("Password changed"); onPasswordChanged(); }
   });
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const currentPassword = form.get("currentPassword")?.toString() ?? "";
-    const newPassword = form.get("newPassword")?.toString() ?? "";
-    const confirmPassword = form.get("confirmPassword")?.toString() ?? "";
-    if (newPassword !== confirmPassword) { setError("New passwords do not match"); return; }
-    changePassword.mutate({ currentPassword, newPassword });
-  };
   const logout = async () => {
     try {
       await api.post("/api/auth/logout");
@@ -158,14 +155,17 @@ export function ProfilePage({ onLogout, onPasswordChanged }: { onLogout: () => v
       <dl className="account-profile"><div><dt>Username</dt><dd>{user.username}</dd></div><div><dt>Role</dt><dd>{ROLE_LABELS[user.role]}</dd></div><div><dt>Password status</dt><dd>{user.mustChangePassword ? <span className="warning-text">Change required</span> : "Current"}</dd></div></dl>
     </section>
     <section className="settings-section">
-      <header><span><KeyRound size={19} /></span><div><h2>Change password</h2></div></header>
-      <form className="password-form" onSubmit={submit}>
-        {error && <div className="form-error">{error}</div>}
-        <label className="field"><span className="field-label">Current password <FieldHelp text="The password currently used to sign in to this CFMan account." /></span><input name="currentPassword" type="password" autoComplete="current-password" required /></label>
-        <label className="field"><span className="field-label">New password <FieldHelp text="The new password for this account. It must contain at least 10 characters and is unrelated to your Cloudflare credentials." /></span><input name="newPassword" type="password" autoComplete="new-password" minLength={10} required /></label>
-        <label className="field"><span className="field-label">Confirm new password <FieldHelp text="Enter the new password again to prevent an accidental typo before it replaces the current password." /></span><input name="confirmPassword" type="password" autoComplete="new-password" minLength={10} required /></label>
-        <button className="button button-primary" disabled={changePassword.isPending}>{changePassword.isPending ? "Updating..." : "Update password"}</button>
-      </form>
+      <header><span><KeyRound size={19} /></span><div><h2>Password</h2></div></header>
+      <div className="settings-form">
+        {/* The key reopens the form when the reminder banner is clicked on this page. */}
+        <InlineEdit key={location.key} label="password" value={EMPTY_PASSWORDS} display="••••••••••" defaultOpen={user.mustChangePassword && location.state?.changePassword === true} saveUnchanged onSave={changePassword.mutateAsync}>
+          {(draft, setDraft) => <div className="inline-edit-stack">
+            <label className="field"><span className="field-label">Current password <FieldHelp text="The password currently used to sign in to this CFMan account." /></span><input type="password" autoComplete="current-password" value={draft.currentPassword} onChange={(event) => setDraft({ ...draft, currentPassword: event.target.value })} required /></label>
+            <label className="field"><span className="field-label">New password <FieldHelp text="The new password for this account. It must contain at least 10 characters and is unrelated to your Cloudflare credentials." /></span><input type="password" autoComplete="new-password" minLength={10} value={draft.newPassword} onChange={(event) => setDraft({ ...draft, newPassword: event.target.value })} required /></label>
+            <label className="field"><span className="field-label">Confirm new password <FieldHelp text="Enter the new password again to prevent an accidental typo before it replaces the current password." /></span><input type="password" autoComplete="new-password" minLength={10} value={draft.confirmPassword} onChange={(event) => setDraft({ ...draft, confirmPassword: event.target.value })} required /></label>
+          </div>}
+        </InlineEdit>
+      </div>
     </section>
     {user.isAdmin && <McpServerSection />}
     <section className="settings-section danger-section"><div><h2>Current session</h2><span>Signed in as {user.username}</span></div><button className="button button-danger" onClick={() => void logout()}><LogOut size={16} />Sign out</button></section>
