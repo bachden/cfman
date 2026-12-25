@@ -1192,3 +1192,7 @@ tbody tr:hover td { background: #fbfcfb; }
 .checkbox-row input { flex: 0 0 auto; width: 15px; height: 15px; margin-top: 1px; accent-color: var(--red); cursor: pointer; }
 .checkbox-row span { display: inline; }
 .file-storage-limit-field { max-width: 260px; }
+.access-picker-list { height: auto; max-height: 320px; }
+.access-picker-head { display: flex; align-items: center; gap: 10px; }
+.access-picker-head .search-box { flex: 1; }
+.access-picker-head > span { color: var(--muted); font-size: 10px; white-space: nowrap; }

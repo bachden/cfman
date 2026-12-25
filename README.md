@@ -33,7 +33,7 @@ The onboarding flow is:
 - RDP gateway readiness checks with retries for Cloudflare propagation delays.
 - Paginated tunnel inventory and bulk refresh for the visible page.
 - Streamable HTTP MCP server with full control-plane read and write tools for AI agents.
-- Local administrator authentication with forced default-password change.
+- Local users with owner, admin, and staff roles; staff reach only the tunnels they are given.
 
 ## Architecture
 
@@ -130,14 +130,14 @@ npm run db:migrate
 npm run db:seed
 ```
 
-The default local administrator is:
+The default owner account is:
 
 ```text
 username: root
 password: 12345678
 ```
 
-The first login requires a password change. Never use the default password outside a local development environment.
+The first login asks for a password change. Never use the default password outside a local development environment.
 
 Start the API and frontend:
 
@@ -148,6 +148,24 @@ npm run dev
 - Frontend: `http://127.0.0.1:5173`
 - API: `http://127.0.0.1:3000`
 - Health check: `http://127.0.0.1:3000/health`
+
+## Users and roles
+
+| Role | Can do |
+| --- | --- |
+| Owner | Everything, including adding and removing admins. There is exactly one; `root` is created as the owner. |
+| Admin | Everything except adding, removing, or resetting admins and the owner. |
+| Staff | The tunnels an owner or admin gives them, and the file store. |
+
+Manage accounts under **Users**. The owner can transfer ownership to any other user, and becomes an admin by doing so.
+
+On a tunnel they were given, staff can view it, run saved and inline scripts, transfer files, verify endpoints, and open browser RDP or SSH. They cannot add, delete, enroll, upgrade, or reconfigure tunnels. Browser RDP and SSH are also guarded by Cloudflare Access, so a staff member's email has to be among the account's operator emails.
+
+The file store is open to every user: staff can browse, upload, rename, and delete anything in it. Only an admin can change the upload limit or send a stored file to a notification channel.
+
+Staff can map any variable that applies to a tunnel, global and account variables included, to a script argument, and so read its value.
+
+The MCP token has administrator access and stops working when the admin who issued it is deleted or made staff. It cannot manage users.
 
 ## Production build
 
@@ -218,7 +236,7 @@ The enrollment installer registers the command agent as a Windows scheduled task
 
 Create and version PowerShell, Bash, or POSIX sh scripts in **Script library**. Open a tunnel's details, select a saved script version compatible with the active enrollment platform, and run it through the command agent. Requests are authenticated with a per-tunnel random token. The token is encrypted in PostgreSQL, written only into the protected local agent script, and never returned to the browser. Executions are limited to a five-minute timeout, and completion metadata is written to the audit log.
 
-The command agent runs as `SYSTEM` or root because tunnel administration scripts may need to manage services and machine configuration. Every execution is linked to the active enrollment and exact script version, then persisted with `running`, `succeeded`, `failed`, or `timed_out` status, elapsed time, exit code, stdout, stderr, and error details. Treat access to the cfman administrator account as privileged infrastructure access.
+The command agent runs as `SYSTEM` or root because tunnel administration scripts may need to manage services and machine configuration. Every execution is linked to the active enrollment and exact script version, then persisted with `running`, `succeeded`, `failed`, or `timed_out` status, elapsed time, exit code, stdout, stderr, and error details. Treat access to a cfman administrator account, or staff access to a tunnel, as privileged infrastructure access.
 
 ## Upgrading the command agent and cloudflared
 

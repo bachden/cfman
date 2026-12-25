@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import { pool } from "./database.js";
+import type { UserRole } from "../types.js";
 import { createOpaqueToken, hashToken } from "./security.js";
 
 type QueryExecutor = Pick<Pool | PoolClient, "query">;
@@ -87,17 +88,32 @@ export async function rotateMcpToken(
   return { setting: await getMcpAccessSetting(executor), token };
 }
 
+// Credentials an admin issued keep working on their own, so they are withdrawn
+// with the admin. MCP is switched off rather than left enabled with a token
+// nobody can use.
+export async function revokeIssuedCredentials(userId: string, executor: QueryExecutor): Promise<void> {
+  await executor.query(
+    `UPDATE mcp_access
+        SET enabled = false, token_hash = NULL, token_hint = NULL, owner_user_id = NULL, rotated_at = NULL, updated_at = now()
+      WHERE owner_user_id = $1`,
+    [userId]
+  );
+  await executor.query("DELETE FROM file_upload_urls WHERE created_by = $1", [userId]);
+}
+
 export async function authenticateMcpToken(token: string): Promise<{
   id: string;
   username: string;
+  role: UserRole;
   mustChangePassword: boolean;
 } | null> {
   const result = await pool.query(
-    `SELECT u.id, u.username, u.must_change_password AS "mustChangePassword"
+    `SELECT u.id, u.username, u.role, u.must_change_password AS "mustChangePassword"
        FROM mcp_access m
        JOIN users u ON u.id = m.owner_user_id
       WHERE m.singleton = true
         AND m.enabled = true
+        AND u.role <> 'staff'
         AND m.token_hash = $1`,
     [hashToken(token)]
   );

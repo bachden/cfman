@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { writeAudit } from "../lib/audit.js";
-import { requireAuth } from "../lib/auth.js";
+import { requireAdmin } from "../lib/auth.js";
 import {
   channelKeySchema,
   channelTypeCatalog,
@@ -52,19 +52,19 @@ const sendSchema = z.object({
 });
 
 export async function notificationRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/api/notifications/channels", { preHandler: requireAuth }, async () => ({
+  app.get("/api/notifications/channels", { preHandler: requireAdmin }, async () => ({
     channels: await listChannels(),
     types: channelTypeCatalog()
   }));
 
-  app.get("/api/notifications/channels/:id", { preHandler: requireAuth }, async (request, reply) => {
+  app.get("/api/notifications/channels/:id", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const channel = await getChannelById(id);
     if (!channel) return reply.code(404).send({ error: "Channel not found" });
     return { channel: toChannelSummary(channel) };
   });
 
-  app.post("/api/notifications/channels", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/api/notifications/channels", { preHandler: requireAdmin }, async (request, reply) => {
     const body = createChannelSchema.parse(request.body);
     const type = body.type as ChannelType;
     const config = parseChannelConfig(type, body.config);
@@ -96,7 +96,7 @@ export async function notificationRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(201).send({ channel: channel ? toChannelSummary(channel) : null });
   });
 
-  app.patch("/api/notifications/channels/:id", { preHandler: requireAuth }, async (request, reply) => {
+  app.patch("/api/notifications/channels/:id", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = updateChannelSchema.parse(request.body);
     const existing = await getChannelById(id);
@@ -130,7 +130,7 @@ export async function notificationRoutes(app: FastifyInstance): Promise<void> {
     return { channel: channel ? toChannelSummary(channel) : null };
   });
 
-  app.delete("/api/notifications/channels/:id", { preHandler: requireAuth }, async (request, reply) => {
+  app.delete("/api/notifications/channels/:id", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const existing = await getChannelById(id);
     if (!existing) return reply.code(404).send({ error: "Channel not found" });
@@ -169,7 +169,7 @@ export async function notificationRoutes(app: FastifyInstance): Promise<void> {
     return { success: true, key: existing.key };
   });
 
-  app.post("/api/notifications/channels/:id/send", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/api/notifications/channels/:id/send", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = sendSchema.parse(request.body);
     const channel = await getChannelById(id);
@@ -206,7 +206,7 @@ export async function notificationRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.get("/api/notifications/channels/:id/messages", { preHandler: requireAuth }, async (request, reply) => {
+  app.get("/api/notifications/channels/:id/messages", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const query = z.object({
       page: z.coerce.number().int().min(1).default(1),

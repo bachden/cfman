@@ -8,6 +8,7 @@ import {
   Settings,
   Cable as TunnelIcon,
   FolderOpen,
+  Users,
   X
 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
@@ -15,20 +16,24 @@ import { NavLink } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
 import type { AppSettings } from "../types";
+import { ROLE_LABELS, useCurrentUser } from "./CurrentUser";
 import { BRAND_ICON_COMPONENTS, brandFaviconHref } from "./brand-icons";
 
+// Staff see only the pages marked for them.
 const navigation = [
   { to: "/", label: "Overview", icon: Activity },
   { to: "/accounts", label: "Accounts", icon: CloudCog },
-  { to: "/tunnels", label: "Tunnels", icon: TunnelIcon },
+  { to: "/tunnels", label: "Tunnels", icon: TunnelIcon, staff: true },
   { to: "/scripts", label: "Scripts", icon: Code2 },
   { to: "/automation", label: "Automation", icon: Workflow },
-  { to: "/files", label: "Files", icon: FolderOpen },
+  { to: "/files", label: "Files", icon: FolderOpen, staff: true },
+  { to: "/users", label: "Users", icon: Users },
   { to: "/audit", label: "Audit log", icon: ScrollText },
-  { to: "/settings", label: "Settings", icon: Settings }
+  { to: "/settings", label: "Settings", icon: Settings, staff: true }
 ];
 
-export function AppShell({ children, username }: { children: ReactNode; username: string }) {
+export function AppShell({ children }: { children: ReactNode }) {
+  const { username, role, isAdmin } = useCurrentUser();
   const [menuOpen, setMenuOpen] = useState(false);
   const { data } = useQuery({
     queryKey: ["settings"],
@@ -56,14 +61,14 @@ export function AppShell({ children, username }: { children: ReactNode; username
           <button className="sidebar-close" type="button" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><X size={19} /></button>
         </div>
         <nav>
-          {navigation.map(({ to, label, icon: Icon }) => (
+          {navigation.filter((item) => isAdmin || item.staff).map(({ to, label, icon: Icon }) => (
             <NavLink key={to} to={to} end={to === "/"} onClick={() => setMenuOpen(false)}>
               <Icon size={17} />
               <span>{label}</span>
             </NavLink>
           ))}
         </nav>
-        <div className="sidebar-user"><span className="avatar">{username.slice(0, 1).toUpperCase()}</span><div><strong>{username}</strong><span>Administrator</span></div></div>
+        <div className="sidebar-user"><span className="avatar">{username.slice(0, 1).toUpperCase()}</span><div><strong>{username}</strong><span>{ROLE_LABELS[role]}</span></div></div>
       </aside>
       <div className="main-frame">
         <header className="mobile-header">

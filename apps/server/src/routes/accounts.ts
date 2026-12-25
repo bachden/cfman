@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { config } from "../config.js";
 import { writeAudit } from "../lib/audit.js";
-import { requireAuth } from "../lib/auth.js";
+import { requireAdmin } from "../lib/auth.js";
 import { CloudflareClient, type CloudflareTunnel } from "../lib/cloudflare.js";
 import { cloudflaredVersionNumber, compareCloudflaredVersions } from "../lib/cloudflared-release.js";
 import { pool, withTransaction } from "../lib/database.js";
@@ -168,12 +168,12 @@ async function synchronizeAccountOnce(id: string): Promise<AccountSyncResult> {
 }
 
 export async function accountRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/api/accounts", { preHandler: requireAuth }, async (request) => {
+  app.get("/api/accounts", { preHandler: requireAdmin }, async (request) => {
     const query = accountListQuerySchema.parse(request.query);
     return { accounts: await accountList(query) };
   });
 
-  app.put("/api/accounts/:id/execution-variables", { preHandler: requireAuth }, async (request, reply) => {
+  app.put("/api/accounts/:id/execution-variables", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = executionVariablesUpdateSchema.parse(request.body);
     const result = await pool.query(
@@ -185,7 +185,7 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
     return { variables: body.variables };
   });
 
-  app.put("/api/accounts/:accountId/zones/:zoneId/execution-variables", { preHandler: requireAuth }, async (request, reply) => {
+  app.put("/api/accounts/:accountId/zones/:zoneId/execution-variables", { preHandler: requireAdmin }, async (request, reply) => {
     const { accountId, zoneId } = z.object({ accountId: z.string().uuid(), zoneId: z.string().uuid() }).parse(request.params);
     const body = executionVariablesUpdateSchema.parse(request.body);
     const result = await pool.query(
@@ -198,7 +198,7 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/api/accounts/validate-token", {
-    preHandler: requireAuth,
+    preHandler: requireAdmin,
     config: { rateLimit: { max: 20, timeWindow: "1 minute" } }
   }, async (request, reply) => {
     const body = tokenValidationSchema.parse(request.body);
@@ -215,7 +215,7 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.post("/api/accounts", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/api/accounts", { preHandler: requireAdmin }, async (request, reply) => {
     const body = accountSchema.parse(request.body);
     if (body.providerMode === "mock" && !config.ALLOW_MOCK_ACCOUNTS) {
       return reply.code(403).send({ error: "Mock accounts are disabled" });
@@ -270,7 +270,7 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(201).send({ id: account });
   });
 
-  app.delete("/api/accounts/:id", { preHandler: requireAuth }, async (request, reply) => {
+  app.delete("/api/accounts/:id", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const outcome = await withTransaction(async (client) => {
       const result = await client.query(
@@ -313,7 +313,7 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(204).send();
   });
 
-  app.post("/api/accounts/:id/zones", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/api/accounts/:id/zones", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = zoneSchema.parse(request.body);
     const account = await pool.query("SELECT provider_mode FROM cloudflare_accounts WHERE id = $1", [id]);
@@ -336,7 +336,7 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(201).send({ id: result.rows[0].id });
   });
 
-  app.patch("/api/accounts/:id/rdp-settings", { preHandler: requireAuth }, async (request, reply) => {
+  app.patch("/api/accounts/:id/rdp-settings", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = rdpSettingsSchema.parse(request.body);
     const result = await pool.query(
@@ -372,7 +372,7 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
     return { success: true };
   });
 
-  app.post("/api/accounts/:id/sync", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/api/accounts/:id/sync", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const result = await synchronizeAccount(id);
     if (!result.success && result.error === "Account not found") return reply.code(404).send({ error: result.error });
@@ -380,7 +380,7 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
     return result;
   });
 
-  app.post("/api/accounts/sync-all", { preHandler: requireAuth }, async () => {
+  app.post("/api/accounts/sync-all", { preHandler: requireAdmin }, async () => {
     const accounts = await pool.query("SELECT id FROM cloudflare_accounts ORDER BY created_at ASC");
     const results: AccountSyncResult[] = [];
     let nextIndex = 0;

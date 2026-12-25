@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { writeAudit } from "../lib/audit.js";
-import { requireAuth } from "../lib/auth.js";
+import { requireAdmin, requireUser } from "../lib/auth.js";
 import { createCommandExecution, executeTunnelScript, getCommandAgentConfig } from "../lib/command-agent.js";
 import { pool, withTransaction } from "../lib/database.js";
 import { appendNameFilter, nameFilterFields, validateNameFilter } from "../lib/name-filter.js";
@@ -94,7 +94,7 @@ const scriptSummary = `jsonb_build_object(
 )`;
 
 export async function scriptRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/api/scripts", { preHandler: requireAuth }, async (request) => {
+  app.get("/api/scripts", { preHandler: requireUser }, async (request) => {
     const query = scriptListQuerySchema.parse(request.query);
     const conditions: string[] = [];
     const values: unknown[] = [];
@@ -156,7 +156,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.get("/api/scripts/:id", { preHandler: requireAuth }, async (request, reply) => {
+  app.get("/api/scripts/:id", { preHandler: requireUser }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const [summaryResult, versionsResult] = await Promise.all([
       pool.query(
@@ -198,7 +198,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     return { script: { ...summaryResult.rows[0].script, versions: versionsResult.rows } };
   });
 
-  app.get("/api/scripts/:id/executions", { preHandler: requireAuth }, async (request, reply) => {
+  app.get("/api/scripts/:id/executions", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const query = executionHistorySchema.parse(request.query);
     const offset = (query.page - 1) * query.pageSize;
@@ -297,7 +297,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.get("/api/scripts/:id/execution-history", { preHandler: requireAuth }, async (request, reply) => {
+  app.get("/api/scripts/:id/execution-history", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const query = executionHistorySchema.parse(request.query);
     const script = await pool.query("SELECT 1 FROM managed_scripts WHERE id = $1", [id]);
@@ -474,7 +474,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.get("/api/scripts/:id/bulk-executions", { preHandler: requireAuth }, async (request, reply) => {
+  app.get("/api/scripts/:id/bulk-executions", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const query = z.object({ page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(5).max(50).default(10) }).parse(request.query);
     const script = await pool.query("SELECT 1 FROM managed_scripts WHERE id = $1", [id]);
@@ -507,7 +507,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     return { runs: runsResult.rows, pagination: { page: query.page, pageSize: query.pageSize, total, totalPages: Math.max(1, Math.ceil(total / query.pageSize)) } };
   });
 
-  app.get("/api/scripts/:id/bulk-executions/:runId", { preHandler: requireAuth }, async (request, reply) => {
+  app.get("/api/scripts/:id/bulk-executions/:runId", { preHandler: requireAdmin }, async (request, reply) => {
     const { id, runId } = z.object({ id: z.string().uuid(), runId: z.string().uuid() }).parse(request.params);
     const query = z.object({
       status: z.enum(["scheduled", "running", "succeeded", "failed", "timed_out", "cancelled"]).optional(),
@@ -591,7 +591,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.post("/api/scripts/:id/bulk-execute", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/api/scripts/:id/bulk-execute", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = bulkExecuteSchema.parse(request.body);
     const selectedVersion = await pool.query(
@@ -743,7 +743,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(202).send({ bulkExecutionId: run.id, scriptId: id, scriptVersionId: version.id, name: body.name, selectedCount: executions.length, executionIds: executions, timeoutMs });
   });
 
-  app.post("/api/scripts", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/api/scripts", { preHandler: requireAdmin }, async (request, reply) => {
     const body = scriptCreateSchema.parse(request.body);
     const languageError = validateLanguage(body.platform, body.language);
     if (languageError) return reply.code(400).send({ error: languageError });
@@ -772,7 +772,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(201).send({ id: created.id, versionId: created.versionId });
   });
 
-  app.patch("/api/scripts/:id", { preHandler: requireAuth }, async (request, reply) => {
+  app.patch("/api/scripts/:id", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = scriptUpdateSchema.parse(request.body);
     const current = await pool.query("SELECT platform, language FROM managed_scripts WHERE id = $1", [id]);
@@ -793,7 +793,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     return { success: Boolean(result.rowCount) };
   });
 
-  app.delete("/api/scripts/:id", { preHandler: requireAuth }, async (request, reply) => {
+  app.delete("/api/scripts/:id", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const deleted = await withTransaction(async (client) => {
       const script = await client.query("SELECT id, name FROM managed_scripts WHERE id = $1 FOR UPDATE", [id]);
@@ -824,7 +824,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     return { success: true, ...deleted };
   });
 
-  app.post("/api/scripts/:id/versions", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/api/scripts/:id/versions", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = versionSchema.parse(request.body);
     const version = await withTransaction(async (client) => {

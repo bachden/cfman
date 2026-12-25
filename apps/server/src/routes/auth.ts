@@ -2,7 +2,7 @@ import bcrypt from "bcryptjs";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { writeAudit } from "../lib/audit.js";
-import { createSession, requireAuth, requireSessionAuth, SESSION_COOKIE, sessionCookieOptions } from "../lib/auth.js";
+import { createSession, requireSessionAuth, requireUser, SESSION_COOKIE, sessionCookieOptions } from "../lib/auth.js";
 import { pool, withTransaction } from "../lib/database.js";
 import { hashToken } from "../lib/security.js";
 
@@ -20,7 +20,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/auth/login", { config: { rateLimit: { max: 8, timeWindow: "1 minute" } } }, async (request, reply) => {
     const body = loginSchema.parse(request.body);
     const result = await pool.query(
-      "SELECT id, username, password_hash, must_change_password FROM users WHERE username = $1",
+      "SELECT id, username, role, password_hash, must_change_password FROM users WHERE lower(username) = lower($1)",
       [body.username]
     );
     const user = result.rows[0];
@@ -30,13 +30,14 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     }
     await createSession(user.id, request, reply);
     await writeAudit({ actorUserId: user.id, action: "auth.login", entityType: "user", entityId: user.id, ipAddress: request.ip });
-    return { user: { id: user.id, username: user.username, mustChangePassword: user.must_change_password } };
+    return { user: { id: user.id, username: user.username, role: user.role, mustChangePassword: user.must_change_password } };
   });
 
-  app.get("/api/auth/me", { preHandler: requireAuth }, async (request) => ({
+  app.get("/api/auth/me", { preHandler: requireUser }, async (request) => ({
     user: {
       id: request.authUser!.id,
       username: request.authUser!.username,
+      role: request.authUser!.role,
       mustChangePassword: request.authUser!.mustChangePassword
     }
   }));

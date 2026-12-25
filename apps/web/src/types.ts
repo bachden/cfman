@@ -1,7 +1,17 @@
+export type UserRole = "owner" | "admin" | "staff";
+
 export type User = {
   id: string;
   username: string;
+  role: UserRole;
   mustChangePassword: boolean;
+};
+
+export type ManagedUser = User & {
+  createdAt: string;
+  lastLoginAt: string | null;
+  /** The tunnels a staff member may reach; empty for anyone else, who reaches every one. */
+  tunnelIds: string[];
 };
 
 export type ExecutionVariables = Record<string, string>;
@@ -75,6 +85,7 @@ export type FolderListing = {
   entries: StorageEntry[];
 };
 
+/** Staff only receive publicBaseUrl, configured, branding, and fileStorage. */
 export type AppSettings = {
   publicBaseUrl: string;
   configured: boolean;

@@ -2,9 +2,10 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { writeAudit } from "../lib/audit.js";
 import { BRAND_ICONS, MAX_UPLOAD_MB, MIN_UPLOAD_MB, getBranding, getPublicBaseUrlSetting, normalizePublicBaseUrl, setBranding, setMaxUploadMb, setPublicBaseUrl } from "../lib/app-settings.js";
-import { requireAuth, requireSessionAuth } from "../lib/auth.js";
+import { requireAdmin, requireAdminSession, requireUser } from "../lib/auth.js";
 import { withTransaction } from "../lib/database.js";
 import { getMcpAccessSetting, rotateMcpToken, setMcpEnabled } from "../lib/mcp-access.js";
+import { isStaff } from "../lib/staff-access.js";
 import { fileStorageSettings } from "../lib/storage/index.js";
 import { executionVariablesSchema, getGlobalExecutionVariables } from "../lib/execution-variables.js";
 import { disableCloudflareManPublicHostnameWaf, ensureCloudflareManRemoteAgentRoutes } from "../lib/route-waf.js";
@@ -48,9 +49,15 @@ async function settingsResponse() {
 }
 
 export async function settingsRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/api/settings", { preHandler: requireAuth }, async () => ({ settings: await settingsResponse() }));
+  app.get("/api/settings", { preHandler: requireUser }, async (request) => {
+    const settings = await settingsResponse();
+    if (!isStaff(request.authUser!)) return { settings };
+    // Only what the web app needs to draw itself.
+    const { publicBaseUrl, configured, branding, fileStorage } = settings;
+    return { settings: { publicBaseUrl, configured, branding, fileStorage } };
+  });
 
-  app.put("/api/settings", { preHandler: requireAuth }, async (request) => {
+  app.put("/api/settings", { preHandler: requireAdmin }, async (request) => {
     const body = settingsSchema.parse(request.body);
     const publicBaseUrl = await withTransaction(async (client) => {
       const value = await setPublicBaseUrl(body.publicBaseUrl, request.authUser!.id, client);
@@ -73,7 +80,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     return { settings: await settingsResponse() };
   });
 
-  app.put("/api/settings/execution-variables", { preHandler: requireAuth }, async (request) => {
+  app.put("/api/settings/execution-variables", { preHandler: requireAdmin }, async (request) => {
     const body = executionVariableSettingsSchema.parse(request.body);
     await withTransaction(async (client) => {
       await client.query(
@@ -94,7 +101,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     return { variables: body.variables };
   });
 
-  app.put("/api/settings/file-storage", { preHandler: requireAuth }, async (request) => {
+  app.put("/api/settings/file-storage", { preHandler: requireAdmin }, async (request) => {
     const body = fileStorageSettingsSchema.parse(request.body);
     await withTransaction(async (client) => {
       await setMaxUploadMb(body.maxUploadMb, request.authUser!.id, client);
@@ -110,7 +117,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     return { fileStorage: await fileStorageSettings() };
   });
 
-  app.put("/api/settings/branding", { preHandler: requireAuth }, async (request) => {
+  app.put("/api/settings/branding", { preHandler: requireAdmin }, async (request) => {
     const body = brandingSchema.parse(request.body);
     const branding = await withTransaction(async (client) => {
       const value = await setBranding(body, request.authUser!.id, client);
@@ -127,7 +134,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     return { branding };
   });
 
-  app.patch("/api/settings/mcp", { preHandler: requireSessionAuth }, async (request) => {
+  app.patch("/api/settings/mcp", { preHandler: requireAdminSession }, async (request) => {
     const body = mcpSettingsSchema.parse(request.body);
     const result = await withTransaction(async (client) => {
       const updated = await setMcpEnabled(body.enabled, request.authUser!.id, client);
@@ -148,7 +155,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.post("/api/settings/mcp/rotate", { preHandler: requireSessionAuth }, async (request) => {
+  app.post("/api/settings/mcp/rotate", { preHandler: requireAdminSession }, async (request) => {
     const result = await withTransaction(async (client) => {
       const updated = await rotateMcpToken(request.authUser!.id, client);
       await writeAudit({

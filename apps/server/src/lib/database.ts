@@ -63,12 +63,14 @@ export async function runMigrations(): Promise<void> {
   }
 }
 
+// Checked by role, not by name: ownership can move to another account, and root
+// can then be deleted without coming back on the next start.
 export async function seedRootUser(): Promise<void> {
-  const existing = await pool.query("SELECT 1 FROM users WHERE username = 'root'");
+  const existing = await pool.query("SELECT 1 FROM users WHERE role = 'owner'");
   if (existing.rowCount) return;
   const passwordHash = await bcrypt.hash("12345678", 12);
   await pool.query(
-    "INSERT INTO users(username, password_hash, must_change_password) VALUES ('root', $1, true)",
+    "INSERT INTO users(username, password_hash, must_change_password, role) VALUES ('root', $1, true, 'owner')",
     [passwordHash]
   );
 }

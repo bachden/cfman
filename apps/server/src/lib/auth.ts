@@ -3,6 +3,7 @@ import { config } from "../config.js";
 import { pool } from "./database.js";
 import { createOpaqueToken, hashToken } from "./security.js";
 import { authenticateMcpToken } from "./mcp-access.js";
+import { canReachTunnel, isStaff } from "./staff-access.js";
 
 export const SESSION_COOKIE = "cfman_session";
 
@@ -38,7 +39,7 @@ export async function requireSessionAuth(request: FastifyRequest, reply: Fastify
     return;
   }
   const result = await pool.query(
-    `SELECT u.id, u.username, u.must_change_password, s.id AS session_id
+    `SELECT u.id, u.username, u.role, u.must_change_password, s.id AS session_id
        FROM sessions s
        JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = $1 AND s.expires_at > now()`,
@@ -53,6 +54,7 @@ export async function requireSessionAuth(request: FastifyRequest, reply: Fastify
   request.authUser = {
     id: row.id,
     username: row.username,
+    role: row.role,
     mustChangePassword: row.must_change_password,
     sessionId: row.session_id
   };
@@ -74,9 +76,38 @@ export async function requireMcpAuth(request: FastifyRequest, reply: FastifyRepl
   request.authUser = { ...user, sessionId: null };
 }
 
-export async function requireAuth(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+/** Any signed-in user, staff included: the route itself has to limit what staff get. */
+export async function requireUser(request: FastifyRequest, reply: FastifyReply): Promise<void> {
   if (request.headers.authorization?.startsWith("Bearer ")) {
     return requireMcpAuth(request, reply);
   }
   return requireSessionAuth(request, reply);
+}
+
+async function refuseStaff(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  if (request.authUser && isStaff(request.authUser)) {
+    await reply.code(403).send({ error: "Only an administrator can do this" });
+  }
+}
+
+/** Owner or admin. The default for a route: staff access is always opted into. */
+export async function requireAdmin(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  await requireUser(request, reply);
+  if (!reply.sent) await refuseStaff(request, reply);
+}
+
+/** Owner or admin in a browser. The MCP token is refused: it must not be able to mint credentials. */
+export async function requireAdminSession(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  await requireSessionAuth(request, reply);
+  if (!reply.sent) await refuseStaff(request, reply);
+}
+
+/** Owner, admin, or a staff member who was given the tunnel named in the path. */
+export async function requireTunnelAccess(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  await requireUser(request, reply);
+  if (reply.sent || !request.authUser) return;
+  const params = request.params as { id?: string; tunnelId?: string };
+  if (!(await canReachTunnel(request.authUser, params.tunnelId ?? params.id ?? ""))) {
+    await reply.code(404).send({ error: "Tunnel not found" });
+  }
 }

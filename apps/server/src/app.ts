@@ -21,6 +21,7 @@ import { settingsRoutes } from "./routes/settings.js";
 import { scriptRoutes } from "./routes/scripts.js";
 import { tunnelRoutes } from "./routes/tunnels.js";
 import { upgradeRoutes } from "./routes/upgrades.js";
+import { userRoutes } from "./routes/users.js";
 
 export async function buildApp() {
   const app = Fastify({
@@ -71,6 +72,7 @@ export async function buildApp() {
 
   app.get("/health", async () => ({ status: "ok" }));
   await authRoutes(app);
+  await userRoutes(app);
   await accountRoutes(app);
   await tunnelRoutes(app);
   await upgradeRoutes(app);

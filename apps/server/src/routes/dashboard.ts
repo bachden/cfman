@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { requireAuth } from "../lib/auth.js";
+import { requireAdmin } from "../lib/auth.js";
 import { pool } from "../lib/database.js";
 import { appendNameFilter, nameFilterFields, validateNameFilter } from "../lib/name-filter.js";
 import { latestEnrollmentJoin, onboardingStatusExpression } from "./tunnels.js";
@@ -8,7 +8,7 @@ import { latestEnrollmentJoin, onboardingStatusExpression } from "./tunnels.js";
 const auditListQuerySchema = z.object(nameFilterFields).superRefine(validateNameFilter);
 
 export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/api/dashboard", { preHandler: requireAuth }, async () => {
+  app.get("/api/dashboard", { preHandler: requireAdmin }, async () => {
     const [stats, accountCapacity, recentTunnels, audit] = await Promise.all([
       pool.query(`
         SELECT (SELECT count(*)::int FROM tunnels) AS "totalTunnels",
@@ -49,7 +49,7 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.get("/api/audit", { preHandler: requireAuth }, async (request) => {
+  app.get("/api/audit", { preHandler: requireAdmin }, async (request) => {
     const query = auditListQuerySchema.parse(request.query);
     const conditions: string[] = [];
     const values: unknown[] = [];
@@ -57,7 +57,7 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
     const result = await pool.query(`
       SELECT l.id, l.action, l.entity_type AS "entityType", l.entity_id AS "entityId", l.details,
-             l.ip_address AS "ipAddress", l.created_at AS "createdAt", u.username
+             l.ip_address AS "ipAddress", l.created_at AS "createdAt", COALESCE(u.username, l.actor_username) AS username
         FROM audit_logs l LEFT JOIN users u ON u.id = l.actor_user_id
        ${where}
        ORDER BY l.created_at DESC LIMIT 250

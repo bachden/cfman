@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { requireAuth } from "../lib/auth.js";
+import { requireAdmin } from "../lib/auth.js";
 import { CLOUDFLARED_VERSION_PATTERN } from "../lib/cloudflared-release.js";
 import { buildUpgradeScript, listUpgrades, probeUpgradingTunnel, recordUpgradeReport, startUpgrade, UPGRADE_COMPONENTS, UpgradeError, type StartedUpgrade } from "../lib/component-upgrades.js";
 
@@ -20,13 +20,13 @@ const reportSchema = z.object({
 });
 
 export async function upgradeRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/api/tunnels/:id/upgrades", { preHandler: requireAuth }, async (request) => {
+  app.get("/api/tunnels/:id/upgrades", { preHandler: requireAdmin }, async (request) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const { limit } = z.object({ limit: z.coerce.number().int().min(1).max(50).default(10) }).parse(request.query);
     return { upgrades: await listUpgrades(id, limit) };
   });
 
-  app.post("/api/tunnels/:id/upgrades", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/api/tunnels/:id/upgrades", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = upgradeSchema.parse(request.body);
     try {
@@ -37,7 +37,7 @@ export async function upgradeRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.post("/api/tunnels/upgrades/bulk", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/api/tunnels/upgrades/bulk", { preHandler: requireAdmin }, async (request, reply) => {
     const { tunnelIds, ...body } = bulkUpgradeSchema.parse(request.body);
     const pending = [...new Set(tunnelIds)];
     const results: Array<{ tunnelId: string; started: boolean; error?: string } & Partial<StartedUpgrade>> = [];

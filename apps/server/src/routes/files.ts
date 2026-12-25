@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { writeAudit } from "../lib/audit.js";
-import { requireAuth } from "../lib/auth.js";
+import { requireUser } from "../lib/auth.js";
 import { pool } from "../lib/database.js";
 import { decryptSecret } from "../lib/security.js";
 import { fileStorageInfo, fileStorageSettings, getMaxUploadBytes, tunnelUploadRootById } from "../lib/storage/index.js";
@@ -60,6 +60,10 @@ async function sendFile(reply: FastifyReply, found: { stat: { name: string; size
   reply.header("Content-Length", String(found.stat.size));
   reply.header("Content-Disposition", contentDisposition(found.stat.name, inline));
   reply.header("Cache-Control", "private, no-store");
+  // A stored page opens on cfman's own origin, and any user or enrolled machine
+  // can store one: without this it would act with the viewer's session. Chrome
+  // refuses to show a PDF this way, and a PDF cannot use the session.
+  if (!found.stat.contentType.startsWith("application/pdf")) reply.header("Content-Security-Policy", "sandbox");
   if (found.stat.modifiedAt) reply.header("Last-Modified", new Date(found.stat.modifiedAt).toUTCString());
   return reply.send(found.stream);
 }
@@ -112,29 +116,29 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
     // has no parser for, which would otherwise be refused with a 415.
     instance.addContentTypeParser("*", (_request, payload, done) => done(null, payload));
 
-    instance.get("/api/files", { preHandler: requireAuth }, async (request) => {
+    instance.get("/api/files", { preHandler: requireUser }, async (request) => {
       const query = pathQuery.parse(request.query);
       return { storage: await fileStorageSettings(), ...(await listFolder(query.path)) };
     });
 
-    instance.get("/api/files/stat", { preHandler: requireAuth }, async (request) => {
+    instance.get("/api/files/stat", { preHandler: requireUser }, async (request) => {
       const query = pathQuery.parse(request.query);
       return { file: await statPath(query.path) };
     });
 
-    instance.get("/api/files/content", { preHandler: requireAuth }, async (request, reply) => {
+    instance.get("/api/files/content", { preHandler: requireUser }, async (request, reply) => {
       const query = downloadQuery.parse(request.query);
       return sendFile(reply, await openFile(query.path), !query.download);
     });
 
     // Read into a JSON response rather than streamed, for MCP and anything
     // else that cannot consume a binary stream.
-    instance.get("/api/files/data", { preHandler: requireAuth }, async (request) => {
+    instance.get("/api/files/data", { preHandler: requireUser }, async (request) => {
       const query = inlineReadQuery.parse(request.query);
       return { file: await readFileInline(query.path, query.encoding) };
     });
 
-    instance.post("/api/files/data", { preHandler: requireAuth }, async (request, reply) => {
+    instance.post("/api/files/data", { preHandler: requireUser }, async (request, reply) => {
       const body = inlineWriteBody.parse(request.body);
       const file = await writeFileInline(body.path, body.content, { encoding: body.encoding, contentType: body.contentType });
       await writeAudit({
@@ -148,7 +152,7 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(201).send({ file });
     });
 
-    instance.post("/api/files/upload-urls", { preHandler: requireAuth }, async (request, reply) => {
+    instance.post("/api/files/upload-urls", { preHandler: requireUser }, async (request, reply) => {
       const body = uploadUrlBody.parse(request.body);
       const created = await createUploadUrl({ ...body, userId: request.authUser!.id });
       await writeAudit({
@@ -162,7 +166,7 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(201).send({ ...created, maxUploadBytes: await getMaxUploadBytes() });
     });
 
-    instance.post("/api/files/folders", { preHandler: requireAuth }, async (request, reply) => {
+    instance.post("/api/files/folders", { preHandler: requireUser }, async (request, reply) => {
       const body = folderBody.parse(request.body);
       const folder = await createFolder(body.path);
       await writeAudit({
@@ -176,7 +180,7 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(201).send(folder);
     });
 
-    instance.post("/api/files/move", { preHandler: requireAuth }, async (request) => {
+    instance.post("/api/files/move", { preHandler: requireUser }, async (request) => {
       const body = moveBody.parse(request.body);
       const moved = await movePath(body.from, body.to);
       await writeAudit({
@@ -190,7 +194,7 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
       return moved;
     });
 
-    instance.delete("/api/files", { preHandler: requireAuth }, async (request) => {
+    instance.delete("/api/files", { preHandler: requireUser }, async (request) => {
       const query = deleteQuery.parse(request.query);
       const removed = await removePath(query.path, { recursive: query.recursive ?? false });
       await writeAudit({
@@ -264,7 +268,7 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
     instance.removeAllContentTypeParsers();
     instance.addContentTypeParser("*", (_request, payload, done) => done(null, payload));
 
-    instance.put("/api/files/content", { preHandler: requireAuth }, async (request, reply) => {
+    instance.put("/api/files/content", { preHandler: requireUser }, async (request, reply) => {
       const query = requiredPathQuery.parse(request.query);
       const maxBytes = await getMaxUploadBytes();
       assertUploadSize(request, maxBytes);

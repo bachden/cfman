@@ -1,0 +1,158 @@
+import bcrypt from "bcryptjs";
+import type { FastifyInstance } from "fastify";
+import type { PoolClient } from "pg";
+import { z } from "zod";
+import { writeAudit } from "../lib/audit.js";
+import { requireAdminSession } from "../lib/auth.js";
+import { pool, withTransaction } from "../lib/database.js";
+import { revokeIssuedCredentials } from "../lib/mcp-access.js";
+import { replaceTunnelAccess } from "../lib/staff-access.js";
+import type { AuthUser, UserRole } from "../types.js";
+
+const username = z.string().trim().min(2).max(80)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._@-]*$/, "Use letters, numbers, dots, hyphens, underscores, or @");
+const newPassword = z.string().min(10).max(200);
+const assignableRole = z.enum(["admin", "staff"]);
+const createSchema = z.object({ username, password: newPassword, role: assignableRole });
+const accessSchema = z.object({ tunnelIds: z.array(z.string().uuid()).max(5_000) });
+const userParams = z.object({ id: z.string().uuid() });
+
+class UserError extends Error {
+  constructor(public readonly statusCode: number, message: string) {
+    super(message);
+  }
+}
+
+type TargetUser = { id: string; username: string; role: UserRole };
+
+// Admins manage staff; only the owner manages admins; nobody manages the
+// owner. The actor is read again inside the transaction, because ownership may
+// have moved since the request was authenticated.
+async function lockManagedUser(client: PoolClient, actor: AuthUser, targetId: string): Promise<TargetUser> {
+  const rows = await client.query(
+    "SELECT id, username, role FROM users WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE",
+    [[actor.id, targetId]]
+  );
+  const target = rows.rows.find((row) => row.id === targetId.toLowerCase()) as TargetUser | undefined;
+  const actorRole = (rows.rows.find((row) => row.id === actor.id) as TargetUser | undefined)?.role;
+  if (!target) throw new UserError(404, "User not found");
+  if (target.role === "owner") throw new UserError(403, "The owner account can only be changed by transferring ownership");
+  if (target.role === "admin" && actorRole !== "owner") throw new UserError(403, "Only the owner can manage administrators");
+  if (actorRole !== "owner" && actorRole !== "admin") throw new UserError(403, "Only an administrator can do this");
+  return target;
+}
+
+async function lockStaff(client: PoolClient, actor: AuthUser, targetId: string): Promise<TargetUser> {
+  const target = await lockManagedUser(client, actor, targetId);
+  if (target.role !== "staff") throw new UserError(409, `${target.username} is an administrator and already reaches every tunnel`);
+  return target;
+}
+
+export async function userRoutes(app: FastifyInstance): Promise<void> {
+  const guard = { preHandler: requireAdminSession };
+
+  app.get("/api/users", guard, async () => {
+    const result = await pool.query(
+      `SELECT u.id, u.username, u.role, u.must_change_password AS "mustChangePassword", u.created_at AS "createdAt",
+              (SELECT max(l.created_at) FROM audit_logs l WHERE l.actor_user_id = u.id AND l.action = 'auth.login') AS "lastLoginAt",
+              COALESCE((SELECT jsonb_agg(a.tunnel_id) FROM staff_tunnel_access a WHERE a.user_id = u.id), '[]'::jsonb) AS "tunnelIds"
+         FROM users u
+        ORDER BY array_position(ARRAY['owner', 'admin', 'staff'], u.role), lower(u.username)`
+    );
+    return { users: result.rows };
+  });
+
+  app.post("/api/users", guard, async (request, reply) => {
+    const body = createSchema.parse(request.body);
+    const actor = request.authUser!;
+    if (body.role === "admin" && actor.role !== "owner") throw new UserError(403, "Only the owner can add an administrator");
+    const passwordHash = await bcrypt.hash(body.password, 12);
+    const id = await withTransaction(async (client) => {
+      const created = await client.query(
+        `INSERT INTO users(username, password_hash, must_change_password, role) VALUES ($1, $2, true, $3)
+         ON CONFLICT DO NOTHING RETURNING id`,
+        [body.username, passwordHash, body.role]
+      );
+      if (!created.rowCount) throw new UserError(409, `The username ${body.username} is already taken`);
+      await writeAudit({ actorUserId: actor.id, action: "user.created", entityType: "user", entityId: created.rows[0].id, details: { username: body.username, role: body.role }, ipAddress: request.ip }, client);
+      return created.rows[0].id as string;
+    });
+    return reply.code(201).send({ id });
+  });
+
+  app.patch("/api/users/:id/role", guard, async (request) => {
+    const { id } = userParams.parse(request.params);
+    const { role } = z.object({ role: assignableRole }).parse(request.body);
+    const actor = request.authUser!;
+    if (actor.role !== "owner") throw new UserError(403, "Only the owner can add or remove administrators");
+    await withTransaction(async (client) => {
+      const target = await lockManagedUser(client, actor, id);
+      if (target.role === role) return;
+      await client.query("UPDATE users SET role = $1, updated_at = now() WHERE id = $2", [role, id]);
+      // Neither set of rights outlives the role it came with.
+      await replaceTunnelAccess(client, id, [], actor.id);
+      if (role === "staff") await revokeIssuedCredentials(id, client);
+      await writeAudit({ actorUserId: actor.id, action: "user.role_changed", entityType: "user", entityId: id, details: { username: target.username, from: target.role, to: role }, ipAddress: request.ip }, client);
+    });
+    return { success: true };
+  });
+
+  app.post("/api/users/:id/reset-password", guard, async (request) => {
+    const { id } = userParams.parse(request.params);
+    const { password } = z.object({ password: newPassword }).parse(request.body);
+    const passwordHash = await bcrypt.hash(password, 12);
+    await withTransaction(async (client) => {
+      const target = await lockManagedUser(client, request.authUser!, id);
+      await client.query("UPDATE users SET password_hash = $1, must_change_password = true, updated_at = now() WHERE id = $2", [passwordHash, id]);
+      await client.query("DELETE FROM sessions WHERE user_id = $1", [id]);
+      await writeAudit({ actorUserId: request.authUser!.id, action: "user.password_reset", entityType: "user", entityId: id, details: { username: target.username }, ipAddress: request.ip }, client);
+    });
+    return { success: true };
+  });
+
+  app.delete("/api/users/:id", guard, async (request) => {
+    const { id } = userParams.parse(request.params);
+    await withTransaction(async (client) => {
+      const target = await lockManagedUser(client, request.authUser!, id);
+      await revokeIssuedCredentials(id, client);
+      await client.query("UPDATE audit_logs SET actor_username = $1 WHERE actor_user_id = $2", [target.username, id]);
+      await client.query("DELETE FROM users WHERE id = $1", [id]);
+      await writeAudit({ actorUserId: request.authUser!.id, action: "user.deleted", entityType: "user", entityId: id, details: { username: target.username, role: target.role }, ipAddress: request.ip }, client);
+    });
+    return { success: true };
+  });
+
+  // The password is asked for again: this cannot be undone by whoever does it.
+  app.post("/api/users/transfer-ownership", {
+    ...guard,
+    config: { rateLimit: { max: 8, timeWindow: "1 minute" } }
+  }, async (request) => {
+    const body = z.object({ userId: z.string().uuid(), password: z.string().min(1).max(200) }).parse(request.body);
+    const actor = request.authUser!;
+    if (body.userId.toLowerCase() === actor.id) throw new UserError(400, "You already own this instance");
+    await withTransaction(async (client) => {
+      const owner = (await client.query("SELECT id, password_hash FROM users WHERE id = $1 AND role = 'owner' FOR UPDATE", [actor.id])).rows[0];
+      if (!owner) throw new UserError(403, "Only the owner can transfer ownership");
+      if (!(await bcrypt.compare(body.password, owner.password_hash as string))) throw new UserError(400, "The password is incorrect");
+      const target = (await client.query("SELECT id, username, role FROM users WHERE id = $1 FOR UPDATE", [body.userId])).rows[0] as TargetUser | undefined;
+      if (!target) throw new UserError(404, "User not found");
+      // In this order: the database allows one owner at any moment.
+      await client.query("UPDATE users SET role = 'admin', updated_at = now() WHERE id = $1", [actor.id]);
+      await client.query("UPDATE users SET role = 'owner', updated_at = now() WHERE id = $1", [target.id]);
+      await replaceTunnelAccess(client, target.id, [], actor.id);
+      await writeAudit({ actorUserId: actor.id, action: "user.ownership_transferred", entityType: "user", entityId: target.id, details: { from: actor.username, to: target.username, previousRole: target.role }, ipAddress: request.ip }, client);
+    });
+    return { success: true };
+  });
+
+  app.put("/api/users/:id/access", guard, async (request) => {
+    const { id } = userParams.parse(request.params);
+    const body = accessSchema.parse(request.body);
+    await withTransaction(async (client) => {
+      const target = await lockStaff(client, request.authUser!, id);
+      await replaceTunnelAccess(client, id, body.tunnelIds, request.authUser!.id);
+      await writeAudit({ actorUserId: request.authUser!.id, action: "user.access_updated", entityType: "user", entityId: id, details: { username: target.username, tunnelIds: body.tunnelIds }, ipAddress: request.ip }, client);
+    });
+    return { success: true };
+  });
+}

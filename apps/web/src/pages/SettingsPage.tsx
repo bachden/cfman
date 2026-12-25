@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { ApiError, api } from "../api";
 import { CopyButton } from "../components/CopyButton";
+import { ROLE_LABELS } from "../components/CurrentUser";
 import { FieldHelp } from "../components/FieldHelp";
 import { AddVariableButton, ExecutionVariablesEditor } from "../components/ExecutionVariablesEditor";
 import { PageHeader } from "../components/PageHeader";
@@ -243,7 +244,8 @@ export function SettingsPage({ user, onLogout, onPasswordChanged }: { user: User
   };
 
   return <div className="page settings-page">
-    <PageHeader title="Settings" eyebrow="System and security" />
+    <PageHeader title="Settings" eyebrow={user.role === "staff" ? "Your account" : "System and security"} />
+    {user.role !== "staff" && <>
     <section className="settings-section">
       <header><span><Globe2 size={19} /></span><div><h2>Public access</h2></div></header>
       <form className="settings-form" key={settingsData?.settings.publicBaseUrl} onSubmit={submitSettings}>
@@ -346,16 +348,18 @@ export function SettingsPage({ user, onLogout, onPasswordChanged }: { user: User
       </div>
     </section>
 
+    </>}
+
     <section className="settings-section">
-      <header><span><ShieldCheck size={19} /></span><div><h2>Administrator account</h2></div></header>
-      <dl className="account-profile"><div><dt>Username</dt><dd>{user.username}</dd></div><div><dt>Role</dt><dd>Administrator</dd></div><div><dt>Password status</dt><dd>{user.mustChangePassword ? <span className="warning-text">Change required</span> : "Current"}</dd></div></dl>
+      <header><span><ShieldCheck size={19} /></span><div><h2>Your account</h2></div></header>
+      <dl className="account-profile"><div><dt>Username</dt><dd>{user.username}</dd></div><div><dt>Role</dt><dd>{ROLE_LABELS[user.role]}</dd></div><div><dt>Password status</dt><dd>{user.mustChangePassword ? <span className="warning-text">Change required</span> : "Current"}</dd></div></dl>
     </section>
     <section className="settings-section">
       <header><span><KeyRound size={19} /></span><div><h2>Change password</h2></div></header>
       <form className="password-form" onSubmit={submit}>
         {error && <div className="form-error">{error}</div>}
-        <label className="field"><span className="field-label">Current password <FieldHelp text="The password currently used to sign in to this CFMan administrator account." /></span><input name="currentPassword" type="password" autoComplete="current-password" required /></label>
-        <label className="field"><span className="field-label">New password <FieldHelp text="The new local administrator password. It must contain at least 10 characters and is unrelated to your Cloudflare credentials." /></span><input name="newPassword" type="password" autoComplete="new-password" minLength={10} required /></label>
+        <label className="field"><span className="field-label">Current password <FieldHelp text="The password currently used to sign in to this CFMan account." /></span><input name="currentPassword" type="password" autoComplete="current-password" required /></label>
+        <label className="field"><span className="field-label">New password <FieldHelp text="The new password for this account. It must contain at least 10 characters and is unrelated to your Cloudflare credentials." /></span><input name="newPassword" type="password" autoComplete="new-password" minLength={10} required /></label>
         <label className="field"><span className="field-label">Confirm new password <FieldHelp text="Enter the new password again to prevent an accidental typo before it replaces the current password." /></span><input name="confirmPassword" type="password" autoComplete="new-password" minLength={10} required /></label>
         <button className="button button-primary" disabled={changePassword.isPending}>{changePassword.isPending ? "Updating..." : "Update password"}</button>
       </form>

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { writeAudit } from "../lib/audit.js";
-import { requireAuth } from "../lib/auth.js";
+import { requireAdmin } from "../lib/auth.js";
 import { AUTOMATION_CONTEXT_DOCS, automationTypeDefinitions } from "../lib/automation/context.js";
 import { describeCron, nextRuns, scheduleSchema, serverTimezone } from "../lib/automation/cron.js";
 import { runAutomationRule } from "../lib/automation/runner.js";
@@ -77,7 +77,7 @@ const runColumns = `run.id, run.rule_id AS "ruleId", run.sequence, run.trigger_s
        ), '[]'::jsonb) AS executions`;
 
 export async function automationRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/api/automation/capabilities", { preHandler: requireAuth }, async () => ({
+  app.get("/api/automation/capabilities", { preHandler: requireAdmin }, async () => ({
     context: AUTOMATION_CONTEXT_DOCS,
     defaultTimezone: serverTimezone,
     // Loaded into the rule editor so `cfman.` completes to exactly the calls
@@ -85,7 +85,7 @@ export async function automationRoutes(app: FastifyInstance): Promise<void> {
     typeDefinitions: automationTypeDefinitions()
   }));
 
-  app.post("/api/automation/cron/preview", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/api/automation/cron/preview", { preHandler: requireAdmin }, async (request, reply) => {
     const parsed = scheduleSchema.safeParse(request.body);
     if (!parsed.success) {
       const issue = parsed.error.issues[0];
@@ -99,7 +99,7 @@ export async function automationRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.get("/api/automation/rules", { preHandler: requireAuth }, async (request) => {
+  app.get("/api/automation/rules", { preHandler: requireAdmin }, async (request) => {
     const query = z.object({ search: z.string().trim().max(160).optional() }).parse(request.query);
     const values: unknown[] = [];
     const conditions: string[] = ["TRUE"];
@@ -119,7 +119,7 @@ export async function automationRoutes(app: FastifyInstance): Promise<void> {
     return { rules: result.rows };
   });
 
-  app.get("/api/automation/rules/:id", { preHandler: requireAuth }, async (request, reply) => {
+  app.get("/api/automation/rules/:id", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const [ruleResult, versionsResult] = await Promise.all([
       pool.query(
@@ -144,7 +144,7 @@ export async function automationRoutes(app: FastifyInstance): Promise<void> {
     return { rule: { ...ruleResult.rows[0], versions: versionsResult.rows } };
   });
 
-  app.post("/api/automation/rules", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/api/automation/rules", { preHandler: requireAdmin }, async (request, reply) => {
     const body = ruleBodySchema.parse(request.body);
     const created = await withTransaction(async (client) => {
       const inserted = await client.query(
@@ -182,7 +182,7 @@ export async function automationRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(201).send({ id: created.ruleId, key: body.key, nextRunAt, version: created.version, versionId: created.versionId });
   });
 
-  app.patch("/api/automation/rules/:id", { preHandler: requireAuth }, async (request, reply) => {
+  app.patch("/api/automation/rules/:id", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = ruleUpdateSchema.parse(request.body);
     const existing = await pool.query("SELECT key FROM automation_rules WHERE id = $1", [id]);
@@ -221,7 +221,7 @@ export async function automationRoutes(app: FastifyInstance): Promise<void> {
     return { success: true, nextRunAt, version: saved?.version ?? null, versionCreated: saved?.created ?? false };
   });
 
-  app.delete("/api/automation/rules/:id", { preHandler: requireAuth }, async (request, reply) => {
+  app.delete("/api/automation/rules/:id", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const deleted = await pool.query("DELETE FROM automation_rules WHERE id = $1 RETURNING key", [id]);
     if (!deleted.rowCount) return reply.code(404).send({ error: "Automation rule not found" });
@@ -235,7 +235,7 @@ export async function automationRoutes(app: FastifyInstance): Promise<void> {
     return { success: true, key: deleted.rows[0].key };
   });
 
-  app.post("/api/automation/rules/:id/run", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/api/automation/rules/:id/run", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const exists = await pool.query("SELECT key FROM automation_rules WHERE id = $1", [id]);
     if (!exists.rowCount) return reply.code(404).send({ error: "Automation rule not found" });
@@ -254,7 +254,7 @@ export async function automationRoutes(app: FastifyInstance): Promise<void> {
     return summary;
   });
 
-  app.get("/api/automation/rules/:id/runs", { preHandler: requireAuth }, async (request, reply) => {
+  app.get("/api/automation/rules/:id/runs", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const query = z.object({
       // Addresses one run directly, the way an execution links back to the run
@@ -297,7 +297,7 @@ export async function automationRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.get("/api/automation/runs/:runId", { preHandler: requireAuth }, async (request, reply) => {
+  app.get("/api/automation/runs/:runId", { preHandler: requireAdmin }, async (request, reply) => {
     const { runId } = z.object({ runId: z.string().uuid() }).parse(request.params);
     const result = await pool.query(
       `SELECT ${runColumns}, r.key AS "ruleKey", r.name AS "ruleName"

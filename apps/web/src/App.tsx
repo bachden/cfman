@@ -5,6 +5,7 @@ import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "./api";
 import { AppShell } from "./components/AppShell";
+import { CurrentUserContext } from "./components/CurrentUser";
 import { DrawerProvider } from "./components/DrawerProvider";
 import { AccountsPage } from "./pages/AccountsPage";
 import { AuditPage } from "./pages/AuditPage";
@@ -12,6 +13,7 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { LoginPage } from "./pages/LoginPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TunnelsPage } from "./pages/TunnelsPage";
+import { UsersPage } from "./pages/UsersPage";
 import type { AppSettings, User } from "./types";
 
 const ScriptsPage = lazy(() => import("./pages/ScriptsPage").then((module) => ({ default: module.ScriptsPage })));
@@ -51,5 +53,6 @@ export default function App() {
   if (isLoading) return <div className="app-loading"><div className="brand-spinner" /><span>cfman</span></div>;
   if (isError || !data) return <LoginPage onLogin={(user) => queryClient.setQueryData(["auth", "me"], { user })} />;
   const updatePasswordState = () => queryClient.setQueryData<{ user: User }>(["auth", "me"], (current) => current ? { user: { ...current.user, mustChangePassword: false } } : current);
-  return <AppShell username={data.user.username}><DrawerProvider><PublicBaseUrlBanner />{data.user.mustChangePassword && <button className="password-banner" onClick={() => navigate("/settings")}><AlertTriangle size={16} /><span>The default password is still active.</span><strong>Change password</strong></button>}<Suspense fallback={<div className="app-loading"><div className="brand-spinner" /><span>Loading script editor...</span></div>}><Routes><Route path="/" element={<DashboardPage />} /><Route path="/accounts" element={<AccountsPage />} /><Route path="/tunnels" element={<TunnelsPage />} /><Route path="/scripts" element={<ScriptsPage />} /><Route path="/automation" element={<AutomationPage />} /><Route path="/files" element={<FilesPage />} /><Route path="/audit" element={<AuditPage />} /><Route path="/settings" element={<SettingsPage user={data.user} onLogout={() => queryClient.removeQueries({ queryKey: ["auth", "me"] })} onPasswordChanged={updatePasswordState} />} /><Route path="*" element={<Navigate to="/" replace />} /></Routes></Suspense></DrawerProvider></AppShell>;
+  const isAdmin = data.user.role !== "staff";
+  return <CurrentUserContext.Provider value={data.user}><AppShell><DrawerProvider>{isAdmin && <PublicBaseUrlBanner />}{data.user.mustChangePassword && <button className="password-banner" onClick={() => navigate("/settings")}><AlertTriangle size={16} /><span>You are still using the password you were given.</span><strong>Change password</strong></button>}<Suspense fallback={<div className="app-loading"><div className="brand-spinner" /><span>Loading script editor...</span></div>}><Routes>{isAdmin && <><Route path="/" element={<DashboardPage />} /><Route path="/accounts" element={<AccountsPage />} /><Route path="/scripts" element={<ScriptsPage />} /><Route path="/automation" element={<AutomationPage />} /><Route path="/users" element={<UsersPage />} /><Route path="/audit" element={<AuditPage />} /></>}<Route path="/tunnels" element={<TunnelsPage />} /><Route path="/files" element={<FilesPage />} /><Route path="/settings" element={<SettingsPage user={data.user} onLogout={() => queryClient.removeQueries({ queryKey: ["auth", "me"] })} onPasswordChanged={updatePasswordState} />} /><Route path="*" element={<Navigate to={isAdmin ? "/" : "/tunnels"} replace />} /></Routes></Suspense></DrawerProvider></AppShell></CurrentUserContext.Provider>;
 }

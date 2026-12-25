@@ -19,6 +19,7 @@ import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "../api";
 import { CopyButton } from "../components/CopyButton";
+import { useCurrentUser } from "../components/CurrentUser";
 import { FieldHelp } from "../components/FieldHelp";
 import { Modal } from "../components/Modal";
 import { PageHeader } from "../components/PageHeader";
@@ -41,6 +42,7 @@ function contentUrl(path: string, download: boolean): string {
 
 export function FilesPage() {
   const queryClient = useQueryClient();
+  const { isAdmin } = useCurrentUser();
   const [searchParams, setSearchParams] = useSearchParams();
   const path = (searchParams.get("path") ?? "").replace(/^\/+|\/+$/g, "");
   const [search, setSearch] = useState("");
@@ -245,7 +247,7 @@ export function FilesPage() {
                 <td onClick={(event) => event.stopPropagation()}><div className="file-row-actions">
                   <CopyButton value={entry.path} label="Copy path" iconOnly />
                   {entry.kind === "file" && <a className="icon-button" href={contentUrl(entry.path, true)} title="Download" aria-label={`Download ${entry.name}`}><Download size={15} /></a>}
-                  {entry.kind === "file" && <button className="icon-button" type="button" title="Send to a notification channel" aria-label={`Send ${entry.name} to a notification channel`} onClick={() => { setSending(entry); setCaption(""); }}><Send size={15} /></button>}
+                  {isAdmin && entry.kind === "file" && <button className="icon-button" type="button" title="Send to a notification channel" aria-label={`Send ${entry.name} to a notification channel`} onClick={() => { setSending(entry); setCaption(""); }}><Send size={15} /></button>}
                   <button className="icon-button" type="button" title="Rename" aria-label={`Rename ${entry.name}`} onClick={() => { setRenaming(entry); setRenameValue(entry.name); }}><Pencil size={15} /></button>
                   <button className="icon-button" type="button" title="Delete" aria-label={`Delete ${entry.name}`} onClick={() => setDeleting(entry)}><Trash2 size={15} /></button>
                 </div></td>

@@ -1,0 +1,175 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowRightLeft, KeyRound, Plus, Search, SlidersHorizontal, Trash2, UserCog } from "lucide-react";
+import { useState, type FormEvent } from "react";
+import { toast } from "sonner";
+import { api } from "../api";
+import { ROLE_LABELS, useCurrentUser } from "../components/CurrentUser";
+import { Modal } from "../components/Modal";
+import { PageHeader } from "../components/PageHeader";
+import type { ManagedUser, Tunnel } from "../types";
+
+type Dialog = { kind: "access" | "password" | "role" | "delete" | "transfer"; user: ManagedUser };
+
+const field = (event: FormEvent<HTMLFormElement>, name: string) => new FormData(event.currentTarget).get(name)?.toString() ?? "";
+
+function tunnelCount(user: ManagedUser): string {
+  if (user.role !== "staff") return "All";
+  return String(user.tunnelIds.length);
+}
+
+export function UsersPage() {
+  const queryClient = useQueryClient();
+  const me = useCurrentUser();
+  const [creating, setCreating] = useState(false);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const { data, isLoading, error } = useQuery({ queryKey: ["users"], queryFn: () => api.get<{ users: ManagedUser[] }>("/api/users") });
+
+  const action = useMutation({
+    mutationFn: ({ run }: { run: () => Promise<unknown>; done: string }) => run(),
+    onSuccess: async (_result, { done }) => {
+      setCreating(false);
+      setDialog(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["users"] }),
+        queryClient.invalidateQueries({ queryKey: ["auth", "me"] }),
+        queryClient.invalidateQueries({ queryKey: ["settings"] })
+      ]);
+      toast.success(done);
+    },
+    onError: (failure) => toast.error(failure instanceof Error ? failure.message : "Unable to update the user")
+  });
+
+  // Admins manage staff, the owner manages admins as well, nobody the owner.
+  const manageable = (user: ManagedUser) => user.role === "staff" || (user.role === "admin" && me.isOwner);
+  const target = dialog?.user;
+  const close = () => setDialog(null);
+  const cancel = <button className="button button-secondary cancel-button-left" type="button" onClick={() => { close(); setCreating(false); }}>Cancel</button>;
+
+  return <div className="page">
+    <PageHeader title="Users" eyebrow="Accounts and access" actions={<button className="button button-primary" type="button" onClick={() => setCreating(true)}><Plus size={16} />Add user</button>} />
+    <section className="panel table-panel">
+      <div className="table-scroll"><table><thead><tr><th>User</th><th>Role</th><th>Tunnels</th><th>Last sign-in</th><th>Added</th><th aria-label="Actions" /></tr></thead><tbody>
+        {isLoading || error
+          ? <tr><td colSpan={6}><div className="quiet-empty">{error instanceof Error ? error.message : "Loading users..."}</div></td></tr>
+          : data?.users.map((user) => <tr key={user.id}>
+            <td><div className="primary-cell"><strong>{user.username}{user.id === me.id ? " (you)" : ""}</strong>{user.mustChangePassword && <span>Has not changed the initial password</span>}</div></td>
+            <td><span className="scope-badge">{ROLE_LABELS[user.role]}</span></td>
+            <td>{tunnelCount(user)}</td>
+            <td>{user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString() : "Never"}</td>
+            <td>{new Date(user.createdAt).toLocaleString()}</td>
+            <td><div className="file-row-actions">
+              {user.role === "staff" && <button className="icon-button" type="button" title="Choose tunnels" aria-label={`Choose tunnels of ${user.username}`} onClick={() => setDialog({ kind: "access", user })}><SlidersHorizontal size={15} /></button>}
+              {manageable(user) && <button className="icon-button" type="button" title="Reset password" aria-label={`Reset password of ${user.username}`} onClick={() => setDialog({ kind: "password", user })}><KeyRound size={15} /></button>}
+              {me.isOwner && user.role !== "owner" && <button className="icon-button" type="button" title={user.role === "admin" ? "Make staff" : "Make admin"} aria-label={`${user.role === "admin" ? "Make staff" : "Make admin"}: ${user.username}`} onClick={() => setDialog({ kind: "role", user })}><UserCog size={15} /></button>}
+              {me.isOwner && user.role !== "owner" && <button className="icon-button" type="button" title="Transfer ownership" aria-label={`Transfer ownership to ${user.username}`} onClick={() => setDialog({ kind: "transfer", user })}><ArrowRightLeft size={15} /></button>}
+              {manageable(user) && <button className="icon-button" type="button" title="Delete user" aria-label={`Delete ${user.username}`} onClick={() => setDialog({ kind: "delete", user })}><Trash2 size={15} /></button>}
+            </div></td>
+          </tr>)}
+      </tbody></table></div>
+    </section>
+
+    <Modal open={creating} title="Add user" onClose={() => setCreating(false)}>
+      <form className="form-stack" onSubmit={(event) => {
+        event.preventDefault();
+        const body = { username: field(event, "username").trim(), password: field(event, "password"), role: field(event, "role") };
+        action.mutate({ run: () => api.post("/api/users", body), done: `Added ${body.username}` });
+      }}>
+        <label className="field"><span className="field-label">Username</span><input name="username" autoComplete="off" minLength={2} maxLength={80} required autoFocus /></label>
+        <label className="field"><span className="field-label">Initial password</span><input name="password" type="text" autoComplete="off" minLength={10} maxLength={200} required /></label>
+        <label className="field"><span className="field-label">Role</span><select name="role" defaultValue="staff"><option value="staff">Staff</option>{me.isOwner && <option value="admin">Admin</option>}</select></label>
+        <p className="field-note">Staff can use Files, but reach no tunnel until you choose some for them here.{me.isOwner ? " An admin can do everything except add or remove admins." : " Only the owner can add an admin."} Pass the password on yourself; they are asked to change it. At least 10 characters.</p>
+        <div className="form-actions">{cancel}<button className="button button-primary" type="submit" disabled={action.isPending}>{action.isPending ? "Adding..." : "Add user"}</button></div>
+      </form>
+    </Modal>
+
+    {dialog?.kind === "access" && target && <AccessDialog user={target} saving={action.isPending} onClose={close} onSave={(access) => action.mutate({ run: () => api.put(`/api/users/${target.id}/access`, access), done: `Updated tunnels of ${target.username}` })} />}
+
+    <Modal open={dialog?.kind === "password"} title={`Reset password · ${target?.username ?? ""}`} onClose={close}>
+      <form className="form-stack" onSubmit={(event) => {
+        event.preventDefault();
+        const password = field(event, "password");
+        action.mutate({ run: () => api.post(`/api/users/${target!.id}/reset-password`, { password }), done: `Password of ${target!.username} reset` });
+      }}>
+        <label className="field"><span className="field-label">New password</span><input name="password" type="text" autoComplete="off" minLength={10} maxLength={200} required autoFocus /></label>
+        <p className="field-note">{target?.username} is signed out everywhere and asked to change this password. At least 10 characters.</p>
+        <div className="form-actions">{cancel}<button className="button button-primary" type="submit" disabled={action.isPending}>{action.isPending ? "Resetting..." : "Reset password"}</button></div>
+      </form>
+    </Modal>
+
+    <Modal open={dialog?.kind === "role"} title={`${target?.role === "admin" ? "Make staff" : "Make admin"} · ${target?.username ?? ""}`} onClose={close}>
+      <div className="form-stack">
+        <p className="field-note">{target?.role === "admin"
+          ? `${target.username} keeps Files but reaches no tunnel until you choose some for them. If they issued the MCP token, MCP is turned off.`
+          : `${target?.username} will be able to do everything except add or remove admins. Their list of tunnels is cleared.`}</p>
+        <div className="form-actions">{cancel}<button className="button button-primary" type="button" disabled={action.isPending} onClick={() => {
+          const role = target!.role === "admin" ? "staff" : "admin";
+          action.mutate({ run: () => api.patch(`/api/users/${target!.id}/role`, { role }), done: `${target!.username} is now ${role}` });
+        }}>{target?.role === "admin" ? "Make staff" : "Make admin"}</button></div>
+      </div>
+    </Modal>
+
+    <Modal open={dialog?.kind === "transfer"} title={`Transfer ownership · ${target?.username ?? ""}`} onClose={close}>
+      <form className="form-stack" onSubmit={(event) => {
+        event.preventDefault();
+        const password = field(event, "password");
+        action.mutate({ run: () => api.post("/api/users/transfer-ownership", { userId: target!.id, password }), done: `${target!.username} is now the owner` });
+      }}>
+        <p className="field-note">{target?.username} becomes the owner and you become an admin. Only the new owner can undo this.</p>
+        <label className="field"><span className="field-label">Your password</span><input name="password" type="password" autoComplete="current-password" required autoFocus /></label>
+        <div className="form-actions">{cancel}<button className="button button-danger" type="submit" disabled={action.isPending}>{action.isPending ? "Transferring..." : "Transfer ownership"}</button></div>
+      </form>
+    </Modal>
+
+    <Modal open={dialog?.kind === "delete"} title={`Delete ${target?.username ?? ""}`} onClose={close}>
+      <div className="form-stack">
+        <p className="field-note">They are signed out immediately. What they did stays in the audit log under their name.{target?.role === "admin" ? " If they issued the MCP token, MCP is turned off." : ""} This cannot be undone.</p>
+        <div className="form-actions">{cancel}<button className="button button-danger" type="button" disabled={action.isPending} onClick={() => action.mutate({ run: () => api.delete(`/api/users/${target!.id}`), done: `Deleted ${target!.username}` })}>{action.isPending ? "Deleting..." : "Delete user"}</button></div>
+      </div>
+    </Modal>
+  </div>;
+}
+
+function AccessDialog({ user, saving, onClose, onSave }: { user: ManagedUser; saving: boolean; onClose: () => void; onSave: (access: { tunnelIds: string[] }) => void }) {
+  const [tunnelIds, setTunnelIds] = useState(user.tunnelIds);
+  const [search, setSearch] = useState("");
+  const { data: tunnels, error } = useQuery({
+    queryKey: ["tunnels", "all"],
+    queryFn: async () => {
+      const all: Tunnel[] = [];
+      for (let page = 1, last = 1; page <= last; page += 1) {
+        const result = await api.get<{ tunnels: Tunnel[]; pagination: { totalPages: number } }>(`/api/tunnels?page=${page}&pageSize=100`);
+        all.push(...result.tunnels);
+        last = result.pagination.totalPages;
+      }
+      return all.sort((a, b) => a.tenantCode.localeCompare(b.tenantCode) || a.displayName.localeCompare(b.displayName));
+    }
+  });
+  const term = search.trim().toLowerCase();
+  const visible = (tunnels ?? []).filter((tunnel) => !term || `${tunnel.displayName} ${tunnel.tenantCode} ${tunnel.tunnelCode}`.toLowerCase().includes(term));
+  const unselected = visible.filter((tunnel) => !tunnelIds.includes(tunnel.id));
+  return <Modal open title={`Tunnels · ${user.username}`} width="wide" onClose={onClose}>
+    <div className="form-stack">
+      <p className="field-note">On these tunnels {user.username} can run scripts, transfer files, and open remote access. Scripts run as <code>SYSTEM</code> or root, so this is full control of the machine.</p>
+      <div className="access-picker-head">
+        <label className="search-box"><Search size={15} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Filter tunnels" /></label>
+        <span>{tunnelIds.length} selected</span>
+        <button className="button button-secondary button-small" type="button" disabled={!visible.length} onClick={() => setTunnelIds((current) => unselected.length
+          ? [...current, ...unselected.map((tunnel) => tunnel.id)]
+          : current.filter((id) => !visible.some((tunnel) => tunnel.id === id)))}>{unselected.length || !visible.length ? "Select shown" : "Clear shown"}</button>
+      </div>
+      <div className="storage-picker-list access-picker-list">
+        {error ? <div className="quiet-empty">{error instanceof Error ? error.message : "Unable to load tunnels"}</div>
+          : !tunnels ? <div className="quiet-empty">Loading tunnels...</div>
+            : !visible.length ? <div className="quiet-empty">No tunnels match</div>
+              : visible.map((tunnel) => <label key={tunnel.id} className="storage-picker-row">
+                <input type="checkbox" checked={tunnelIds.includes(tunnel.id)} onChange={() => setTunnelIds((current) => current.includes(tunnel.id) ? current.filter((id) => id !== tunnel.id) : [...current, tunnel.id])} />
+                <span>{tunnel.displayName}</span><small>{tunnel.tenantCode} · {tunnel.tunnelCode}</small>
+              </label>)}
+      </div>
+      <div className="form-actions">
+        <button className="button button-secondary cancel-button-left" type="button" onClick={onClose}>Cancel</button>
+        <button className="button button-primary" type="button" disabled={saving} onClick={() => onSave({ tunnelIds })}>{saving ? "Saving..." : "Save tunnels"}</button>
+      </div>
+    </div>
+  </Modal>;
+}
