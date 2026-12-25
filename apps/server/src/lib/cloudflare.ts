@@ -415,6 +415,27 @@ export class CloudflareClient {
     await this.deleteResource(`/accounts/${this.accountId}/teamnet/routes/${routeId}`);
   }
 
+  async listTunnelRoutes(cfTunnelId: string): Promise<CloudflareTunnelRoute[]> {
+    if (this.mode === "mock") return [];
+    const query = new URLSearchParams({ tunnel_id: cfTunnelId, is_deleted: "false", per_page: "100" });
+    return this.request<CloudflareTunnelRoute[]>(`/accounts/${this.accountId}/teamnet/routes?${query.toString()}`);
+  }
+
+  /**
+   * Cloudflare refuses to delete a tunnel that still has private network
+   * routes, and cfman only ever remembers the one route id it created for
+   * RDP. A route whose id was dropped from Postgres - an RDP disable that
+   * cleared the column after a partial failure, or a route added outside
+   * cfman - would otherwise block every later unenroll/delete with
+   * "This tunnel has private network routes". Enumerating by tunnel id
+   * removes whatever is actually attached, not just what we recorded.
+   */
+  async deleteAllTunnelRoutes(cfTunnelId: string): Promise<void> {
+    for (const route of await this.listTunnelRoutes(cfTunnelId)) {
+      await this.deleteTunnelRoute(route.id);
+    }
+  }
+
   async deleteInfrastructureTarget(targetId: string): Promise<void> {
     await this.deleteResource(`/accounts/${this.accountId}/infrastructure/targets/${targetId}`);
   }

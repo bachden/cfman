@@ -344,7 +344,11 @@ export async function deprovisionTunnel(
     }
     await attempt(`DNS ${publication.dnsRecordId}`, () => client.deleteDnsRecord(zoneId, publication.dnsRecordId!));
   }
-  if (tunnel.rdpRouteId) await attempt(`RDP route ${tunnel.rdpRouteId}`, () => client.deleteTunnelRoute(tunnel.rdpRouteId!));
+  if (tunnel.cf_tunnel_id) {
+    await attempt(`Private network routes ${tunnel.cf_tunnel_id}`, () => client.deleteAllTunnelRoutes(tunnel.cf_tunnel_id!));
+  } else if (tunnel.rdpRouteId) {
+    await attempt(`RDP route ${tunnel.rdpRouteId}`, () => client.deleteTunnelRoute(tunnel.rdpRouteId!));
+  }
   if (tunnel.rdpTargetId) await attempt(`RDP target ${tunnel.rdpTargetId}`, () => client.deleteInfrastructureTarget(tunnel.rdpTargetId!));
   if (tunnel.rdpVnetId) await attempt(`RDP virtual network ${tunnel.rdpVnetId}`, () => client.deleteVirtualNetwork(tunnel.rdpVnetId!));
   if (tunnel.cf_tunnel_id) {

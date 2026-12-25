@@ -446,7 +446,11 @@ async function cleanupTunnelResources(
       deletedDnsRecords.add(publication.dnsRecordId);
     }
   }
-  if (context.rdpRouteId) await step("RDP tunnel route", () => client.deleteTunnelRoute(context.rdpRouteId!));
+  if (context.cfTunnelId) {
+    await step("private network routes", () => client.deleteAllTunnelRoutes(context.cfTunnelId!));
+  } else if (context.rdpRouteId) {
+    await step("RDP tunnel route", () => client.deleteTunnelRoute(context.rdpRouteId!));
+  }
   if (context.rdpTargetId) await step("RDP infrastructure target", () => client.deleteInfrastructureTarget(context.rdpTargetId!));
   if (context.rdpVnetId) await step("RDP virtual network", () => client.deleteVirtualNetwork(context.rdpVnetId!));
   if (context.cfTunnelId) {
