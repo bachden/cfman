@@ -54,6 +54,10 @@ export function UpgradeDialog({ open, tunnels, single = false, initialComponent 
   const current = single && candidates[0] ? componentVersion(candidates[0], component) : null;
   const target = component === "cloudflared" && version.trim() ? version.trim() : current?.target;
   const upToDate = Boolean(current?.version && current.version === target);
+  // Only one upgrade runs on a machine at a time, so the other component's
+  // tab is blocked too. Naming the one that is running keeps the button from
+  // reading as a contradiction next to this component's own last result.
+  const running = single && candidates[0] && upgradeInProgress(candidates[0]) ? candidates[0].latestUpgrade : null;
   const configured = candidates[0]?.components?.cloudflared.target ?? "";
   const history = useQuery({
     queryKey: ["tunnel-upgrades", tunnels[0]?.id],
@@ -105,7 +109,7 @@ export function UpgradeDialog({ open, tunnels, single = false, initialComponent 
             </label>;
           }) : <div className="quiet-empty">No machine in this view can be upgraded remotely</div>}</div>
         </>}
-      <div className="form-actions"><button className="button button-secondary" type="button" onClick={onClose}>Close</button><button className="button button-primary" type="button" disabled={!startable.length || start.isPending || upToDate} onClick={() => start.mutate()}><ArrowUpCircle size={15} />{start.isPending ? "Starting..." : single && !startable.length && candidates.length ? "Upgrade in progress" : upToDate ? "Up to date" : single ? "Upgrade" : `Upgrade ${startable.length || ""} selected`}</button></div>
+      <div className="form-actions"><button className="button button-secondary" type="button" onClick={onClose}>Close</button><button className="button button-primary" type="button" disabled={!startable.length || start.isPending || upToDate} onClick={() => start.mutate()}><ArrowUpCircle size={15} />{start.isPending ? "Starting..." : upToDate ? "Up to date" : running ? `${componentNames[running.component]} upgrade in progress` : single && !startable.length && candidates.length ? "Upgrade in progress" : single ? "Upgrade" : `Upgrade ${startable.length || ""} selected`}</button></div>
       {single && Boolean(history.data?.upgrades.length) && <section className="enrollment-log-section"><h4>Recent upgrades</h4><div className="diagnostic-run-list">{history.data!.upgrades.map((upgrade) => <section className="diagnostic-run" key={upgrade.id}>
         <header><div><strong>{componentNames[upgrade.component]} {upgrade.fromVersion ?? "unknown"} to {upgrade.targetVersion}</strong><span>{new Date(upgrade.createdAt).toLocaleString()}{upgrade.requestedBy ? ` by ${upgrade.requestedBy}` : ""}</span></div><StatusBadge status={upgrade.status} /></header>
         <ol className="upgrade-events">{upgrade.events.map((event, index) => <li key={index}><time>{new Date(event.at).toLocaleTimeString()}</time><span>{event.message}</span></li>)}{upgrade.error && upgrade.events.at(-1)?.message !== upgrade.error && <li><span>{upgrade.error}</span></li>}</ol>
