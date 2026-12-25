@@ -158,6 +158,23 @@ tbody tr:hover td { background: #fbfcfb; }
 .status-danger { color: #9c392d; background: #fcecea; border-color: #efc9c4; }
 .status-neutral { color: #5e6962; background: #f0f3f1; border-color: #dce2de; }
 .connectivity-cell { display: inline-flex; align-items: center; gap: 6px; }
+.component-version { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.upgrade-tag { padding: 3px 6px; color: #8b550f; background: #fff4e2; border: 1px solid #f1d8ac; border-radius: 3px; font-size: 8px; font-weight: 800; line-height: 1; white-space: nowrap; }
+.upgrade-dialog { display: flex; flex-direction: column; gap: 14px; }
+.upgrade-dialog .inline-note { margin: 0; }
+.upgrade-dialog .field-note { font-weight: 400; }
+.upgrade-list-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 10px; }
+.upgrade-list { max-height: 320px; overflow-y: auto; border: 1px solid var(--line); border-radius: 5px; }
+.upgrade-row { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 11px; cursor: pointer; }
+.upgrade-row:last-child { border-bottom: 0; }
+.upgrade-row input { accent-color: var(--green); }
+.upgrade-row-name { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.upgrade-row-name strong { color: var(--ink); overflow-wrap: anywhere; }
+.upgrade-row-name small { color: #9c392d; font-size: 10px; line-height: 1.4; overflow-wrap: anywhere; }
+.upgrade-events { margin: 0; padding: 9px 10px; list-style: none; display: flex; flex-direction: column; gap: 5px; font-size: 10px; line-height: 1.5; }
+.upgrade-events li { display: flex; gap: 9px; }
+.upgrade-events time { flex: 0 0 auto; color: var(--muted); }
+.upgrade-events span { overflow-wrap: anywhere; }
 .connectivity-warning-icon { display: inline-flex; color: #8b550f; cursor: help; flex: 0 0 auto; }
 
 .summary-strip { min-height: 68px; display: flex; background: white; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 18px; }

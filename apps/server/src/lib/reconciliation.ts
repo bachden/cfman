@@ -1,3 +1,4 @@
+import { expireStaleUpgrades } from "./component-upgrades.js";
 import { pool } from "./database.js";
 
 // Command agents execute asynchronously and may report after a server restart.
@@ -33,13 +34,15 @@ async function reconcileExpiredEnrollments(): Promise<void> {
 export async function runStartupReconciliation(): Promise<void> {
   await reconcileOrphanedCommandExecutions();
   await reconcileExpiredEnrollments();
+  await expireStaleUpgrades();
 }
 
 export function scheduleExpiredEnrollmentSweep(intervalMs = 15 * 60 * 1000): void {
   const timer = setInterval(() => {
     void Promise.all([
       reconcileExpiredEnrollments(),
-      reconcileOrphanedCommandExecutions()
+      reconcileOrphanedCommandExecutions(),
+      expireStaleUpgrades()
     ]).catch(() => undefined);
   }, intervalMs);
   timer.unref();

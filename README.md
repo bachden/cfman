@@ -220,6 +220,17 @@ Create and version PowerShell, Bash, or POSIX sh scripts in **Script library**. 
 
 The command agent runs as `SYSTEM` or root because tunnel administration scripts may need to manage services and machine configuration. Every execution is linked to the active enrollment and exact script version, then persisted with `running`, `succeeded`, `failed`, or `timed_out` status, elapsed time, exit code, stdout, stderr, and error details. Treat access to the cfman administrator account as privileged infrastructure access.
 
+## Upgrading the command agent and cloudflared
+
+A tunnel's **Overall** tab shows the command agent and cloudflared versions on its machine and marks outdated ones. **Upgrade** there, or on the tunnel list for several machines at once, replaces either of them through the command agent, without a new enrollment. The tunnel's token and configuration stay as they are. Try a new version on one machine you can get to before upgrading many.
+
+- The command agent upgrades to the version this server ships, including its scheduled task, systemd unit, or launch daemon. A machine enrolled before version reporting shows **Unknown** and counts as outdated.
+- cloudflared upgrades to `CLOUDFLARED_VERSION` unless another release number or `latest` is entered. The file is checked against the checksum GitHub publishes, and on Windows also against its signature. A cloudflared installed by a package manager is refused; update it with that package manager.
+- The machine runs the upgrade outside the agent, checks the new version before stopping anything, and restores the previous one if the new one does not work. For cloudflared that means cfman could not reach the machine through the tunnel again within two minutes. A result of **rolled back** leaves the machine as it was.
+- The command agent must be reachable to start an upgrade, and no script may be running when the agent itself is replaced. An upgrade that reports nothing for 20 minutes is shown as timed out.
+
+Over MCP: `cfman_upgrade_tunnel_component`, `cfman_bulk_upgrade_tunnel_component`, and `cfman_get_tunnel_upgrades`.
+
 ## File transfer
 
 The **File transfer** tab in a tunnel's details browses the enrolled machine's own disk, downloads a file from it, and sends files into any of its folders. It works through the command agent that is already installed, so existing enrollments need no reinstall.

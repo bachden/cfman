@@ -20,6 +20,7 @@ import { remoteFileRoutes } from "./routes/remote-files.js";
 import { settingsRoutes } from "./routes/settings.js";
 import { scriptRoutes } from "./routes/scripts.js";
 import { tunnelRoutes } from "./routes/tunnels.js";
+import { upgradeRoutes } from "./routes/upgrades.js";
 
 export async function buildApp() {
   const app = Fastify({
@@ -72,6 +73,7 @@ export async function buildApp() {
   await authRoutes(app);
   await accountRoutes(app);
   await tunnelRoutes(app);
+  await upgradeRoutes(app);
   await scriptRoutes(app);
   await enrollmentRoutes(app);
   await fileRoutes(app);

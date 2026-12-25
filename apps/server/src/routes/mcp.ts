@@ -252,6 +252,24 @@ function createMcpServer(app: FastifyInstance, token: string): McpServer {
   registerApiTool(server, app, token, "cfman_issue_tunnel_diagnostic", "Create a tracked diagnostic run for the tunnel's active enrollment and return platform-specific commands. The run appears as a separate section in enrollment logs.", {
     tunnelId: z.string().uuid()
   }, (args) => callApi(app, token, "POST", `/api/tunnels/${args.tunnelId}/diagnose`));
+  const upgradeVersionField = z.string().optional().describe("cloudflared only: a release such as 2026.7.2, or \"latest\". Defaults to the version this server is configured with. The command agent always upgrades to the version this server ships.");
+  const upgradeForceField = z.boolean().default(false).describe("Install again even when the recorded version already matches");
+  registerApiTool(server, app, token, "cfman_upgrade_tunnel_component", "Upgrade the command agent or cloudflared on one enrolled machine, through its command agent, without a new enrollment. The tunnel or agent is interrupted for some seconds. The machine checks the new version and puts the previous one back when it does not work. Returns as soon as the machine accepted the upgrade; follow the result with cfman_get_tunnel_upgrades. cfman_get_tunnel shows installed and target versions under components.", {
+    tunnelId: z.string().uuid(),
+    component: z.enum(["command_agent", "cloudflared"]),
+    version: upgradeVersionField,
+    force: upgradeForceField
+  }, ({ tunnelId, ...body }) => callApi(app, token, "POST", `/api/tunnels/${tunnelId}/upgrades`, body));
+  registerApiTool(server, app, token, "cfman_bulk_upgrade_tunnel_component", "Start the same upgrade as cfman_upgrade_tunnel_component on up to 100 machines. Try it on one machine first. Each result says whether that machine accepted the upgrade.", {
+    tunnelIds: z.array(z.string().uuid()).min(1).max(100),
+    component: z.enum(["command_agent", "cloudflared"]),
+    version: upgradeVersionField,
+    force: upgradeForceField
+  }, (args) => callApi(app, token, "POST", "/api/tunnels/upgrades/bulk", args));
+  registerApiTool(server, app, token, "cfman_get_tunnel_upgrades", "Read a tunnel's latest command agent and cloudflared upgrades with their status (scheduled, running, succeeded, rolled_back, failed, timed_out), steps, and error.", {
+    tunnelId: z.string().uuid(),
+    limit: z.number().int().min(1).max(50).default(10)
+  }, (args) => callApi(app, token, "GET", `/api/tunnels/${args.tunnelId}/upgrades?limit=${args.limit}`));
   registerApiTool(server, app, token, "cfman_list_scripts", "List saved scripts with pagination, execution statistics, and optional platform and case-insensitive name filters.", {
     ...mcpNameFilterFields,
     platform: z.enum(["windows", "unix"]).optional(),

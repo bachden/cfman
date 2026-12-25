@@ -152,6 +152,8 @@ export type Tunnel = {
   latestEnrollmentStatus?: string | null;
   hasPendingActivity?: boolean;
   activeEnrollmentPlatform?: "windows" | "unix" | null;
+  components?: { commandAgent: ComponentVersion; cloudflared: ComponentVersion } | null;
+  latestUpgrade?: ComponentUpgrade | null;
   accountId: string;
   cfAccountId: string | null;
   accountName: string;
@@ -185,6 +187,31 @@ export type Tunnel = {
     lastSeenAt: string | null;
     lastError: string | null;
   } | null;
+};
+
+export type UpgradeComponent = "command_agent" | "cloudflared";
+
+export type ComponentVersion = {
+  version: string | null;
+  target: string;
+  // Null when the installed version is not known.
+  outdated: boolean | null;
+};
+
+export type ComponentUpgrade = {
+  id: string;
+  component: UpgradeComponent;
+  fromVersion: string | null;
+  targetVersion: string;
+  status: "scheduled" | "running" | "succeeded" | "rolled_back" | "failed" | "timed_out";
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+};
+
+export type ComponentUpgradeDetail = ComponentUpgrade & {
+  requestedBy: string | null;
+  events: Array<{ at: string; status: string; step: string; message: string }>;
 };
 
 export type TunnelDeleteCheck = {

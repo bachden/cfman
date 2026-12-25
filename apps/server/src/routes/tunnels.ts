@@ -6,6 +6,8 @@ import { writeAudit } from "../lib/audit.js";
 import { getPublicBaseUrl } from "../lib/app-settings.js";
 import { requireAuth } from "../lib/auth.js";
 import { CloudflareClient } from "../lib/cloudflare.js";
+import { cloudflaredVersionNumber } from "../lib/cloudflared-release.js";
+import { describeComponents } from "../lib/component-upgrades.js";
 import { pool, withTransaction } from "../lib/database.js";
 import { appendNameFilter, nameFilterFields, validateNameFilter } from "../lib/name-filter.js";
 import { decryptSecret, encryptSecret } from "../lib/security.js";
@@ -585,6 +587,7 @@ const enrollmentsJson = `COALESCE((
 // exact same signal instead of two conditions silently drifting apart.
 const hasPendingActivityExpression = `(
   EXISTS (SELECT 1 FROM tunnel_command_executions ce WHERE ce.tunnel_id = s.id AND ce.status IN ('scheduled', 'running'))
+  OR EXISTS (SELECT 1 FROM tunnel_component_upgrades u WHERE u.tunnel_id = s.id AND u.status IN ('scheduled', 'running') AND u.expires_at > now())
   OR EXISTS (
     SELECT 1 FROM enrollments e
      WHERE e.tunnel_id = s.id AND e.deleted_at IS NULL
@@ -599,6 +602,7 @@ const commandAgentJson = `(
     'path', r.path,
     'endpoint', 'https://' || p.hostname || r.path,
     'status', ca.status,
+    'version', ca.agent_version,
     'lastSeenAt', ca.last_seen_at,
     'lastError', ca.last_error
   )
@@ -607,6 +611,18 @@ const commandAgentJson = `(
     JOIN tunnel_command_agents ca ON ca.tunnel_id = s.id
    WHERE p.tunnel_id = s.id
    ORDER BY p.created_at, r.sort_order, r.created_at
+   LIMIT 1
+)`;
+
+const latestUpgradeJson = `(
+  SELECT jsonb_build_object(
+    'id', u.id, 'component', u.component, 'fromVersion', u.from_version, 'targetVersion', u.target_version,
+    'status', CASE WHEN u.status IN ('scheduled', 'running') AND u.expires_at <= now() THEN 'timed_out' ELSE u.status END,
+    'error', u.error, 'createdAt', u.created_at, 'finishedAt', u.finished_at
+  )
+    FROM tunnel_component_upgrades u
+   WHERE u.tunnel_id = s.id
+   ORDER BY u.created_at DESC
    LIMIT 1
 )`;
 
@@ -674,6 +690,18 @@ function preparePublications(
   }));
 }
 
+function withComponents<T extends Record<string, any>>(tunnel: T) {
+  return {
+    ...tunnel,
+    cloudflaredVersion: cloudflaredVersionNumber(tunnel.cloudflaredVersion),
+    components: describeComponents({
+      platform: tunnel.activeEnrollmentPlatform,
+      agentVersion: tunnel.commandAgent?.version ?? null,
+      cloudflaredVersion: tunnel.cloudflaredVersion
+    })
+  };
+}
+
 export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/tunnels/tenant-codes", { preHandler: requireAuth }, async () => {
     const result = await pool.query("SELECT DISTINCT tenant_code AS \"tenantCode\" FROM tunnels ORDER BY tenant_code");
@@ -726,11 +754,12 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
              s.ssh_status AS "sshStatus", s.ssh_target_ip::text AS "sshTargetIp", s.ssh_port AS "sshPort",
              s.ssh_username AS "sshUsername", s.ssh_url AS "sshUrl", s.ssh_last_error AS "sshLastError",
              s.last_connected_at AS "lastConnectedAt", s.last_verified_at AS "lastVerifiedAt", s.last_error AS "lastError",
-             s.waf_warning AS "wafWarning",
+             s.waf_warning AS "wafWarning", s.cloudflared_version AS "cloudflaredVersion",
              s.created_at AS "createdAt", a.id AS "accountId", a.cf_account_id AS "cfAccountId", a.name AS "accountName", z.id AS "zoneId", z.name AS "zoneName",
              ${publicationsJson} AS publications,
              ${commandAgentJson} AS "commandAgent",
              ${hasPendingActivityExpression} AS "hasPendingActivity",
+             ${latestUpgradeJson} AS "latestUpgrade",
              active_enrollment.platform AS "activeEnrollmentPlatform"
         FROM tunnels s
         JOIN cloudflare_accounts a ON a.id = s.account_id
@@ -742,7 +771,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
        LIMIT $${limitParameter} OFFSET $${offsetParameter}
     `, pageValues);
     return {
-      tunnels: result.rows,
+      tunnels: result.rows.map(withComponents),
       pagination: {
         page: query.page,
         pageSize: query.pageSize,
@@ -764,21 +793,24 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
              s.ssh_status AS "sshStatus", s.ssh_target_ip::text AS "sshTargetIp", s.ssh_port AS "sshPort",
              s.ssh_username AS "sshUsername", s.ssh_url AS "sshUrl", s.ssh_last_error AS "sshLastError",
              s.last_connected_at AS "lastConnectedAt", s.last_verified_at AS "lastVerifiedAt", s.last_error AS "lastError",
-             s.waf_warning AS "wafWarning",
+             s.waf_warning AS "wafWarning", s.cloudflared_version AS "cloudflaredVersion",
              s.created_at AS "createdAt", a.id AS "accountId", a.cf_account_id AS "cfAccountId", a.name AS "accountName", z.id AS "zoneId", z.name AS "zoneName",
              ${publicationsJson} AS publications,
              ${enrollmentsJson} AS enrollments,
              ${commandAgentJson} AS "commandAgent",
              ${commandExecutionsJson} AS "commandExecutions",
-             ${hasPendingActivityExpression} AS "hasPendingActivity"
+             ${hasPendingActivityExpression} AS "hasPendingActivity",
+             ${latestUpgradeJson} AS "latestUpgrade",
+             active_enrollment.platform AS "activeEnrollmentPlatform"
         FROM tunnels s
         JOIN cloudflare_accounts a ON a.id = s.account_id
         JOIN zones z ON z.id = s.zone_id
         ${latestEnrollmentJoin}
+        ${activeEnrollmentPlatformJoin}
        WHERE s.id = $1
     `, [id]);
     if (!result.rowCount) return reply.code(404).send({ error: "Tunnel not found" });
-    return { tunnel: result.rows[0] };
+    return { tunnel: withComponents(result.rows[0]) };
   });
 
   app.get("/api/tunnels/:id/enrollments", { preHandler: requireAuth }, async (request, reply) => {
@@ -1749,7 +1781,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
              s.ssh_status AS "sshStatus", s.ssh_target_ip::text AS "sshTargetIp", s.ssh_port AS "sshPort",
              s.ssh_username AS "sshUsername", s.ssh_url AS "sshUrl", s.ssh_last_error AS "sshLastError",
              s.last_connected_at AS "lastConnectedAt", s.last_verified_at AS "lastVerifiedAt", s.last_error AS "lastError",
-             s.waf_warning AS "wafWarning",
+             s.waf_warning AS "wafWarning", s.cloudflared_version AS "cloudflaredVersion",
              s.created_at AS "createdAt", a.id AS "accountId", a.cf_account_id AS "cfAccountId", a.name AS "accountName", z.id AS "zoneId", z.name AS "zoneName",
              ${publicationsJson} AS publications,
              ${commandAgentJson} AS "commandAgent"

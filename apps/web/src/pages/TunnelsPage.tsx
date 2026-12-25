@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ChevronLeft, ChevronRight, Copy, Plus, RefreshCw, Search, TerminalSquare } from "lucide-react";
+import { AlertTriangle, ArrowUpCircle, ChevronLeft, ChevronRight, Copy, Plus, RefreshCw, Search, TerminalSquare } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { api } from "../api";
@@ -8,6 +8,7 @@ import { OnboardTunnelDialog, type TunnelCloneSource } from "../components/Onboa
 import { PageHeader } from "../components/PageHeader";
 import { SearchableSelect } from "../components/SearchableSelect";
 import { StatusBadge, isCfmanSelfTunnel, tunnelNeedsFastPolling, tunnelOnlineStatus } from "../components/StatusBadge";
+import { UpgradeDialog, upgradeInProgress } from "../components/UpgradeDialog";
 import type { AppSettings, Tunnel } from "../types";
 
 export type { TunnelDrawerTab };
@@ -28,6 +29,7 @@ export function TunnelsPage() {
   const queryClient = useQueryClient();
   const { openTunnelDrawer } = useDrawers();
   const [onboardOpen, setOnboardOpen] = useState(false);
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [cloneSource, setCloneSource] = useState<TunnelCloneSource | null>(null);
   const [search, setSearch] = useState("");
   const [tenantCode, setTenantCode] = useState("");
@@ -45,6 +47,24 @@ export function TunnelsPage() {
     queryKey: ["tunnels", search, tenantCode, cfTunnelStatus, enrollmentStatus, page, pageSize],
     queryFn: () => api.get<TunnelListResponse>(`/api/tunnels?${params.toString()}`),
     refetchInterval: (query) => query.state.data?.tunnels.some((tunnel) => tunnelNeedsFastPolling(tunnel)) ? 2000 : false
+  });
+  // The dialog covers everything the current filters match, not just this page.
+  const { data: upgradeData } = useQuery({
+    queryKey: ["upgrade-candidates", search, tenantCode, cfTunnelStatus, enrollmentStatus],
+    queryFn: async () => {
+      const matches: Tunnel[] = [];
+      const query = new URLSearchParams(params);
+      query.set("pageSize", "100");
+      for (let next = 1, last = 1; next <= last; next += 1) {
+        query.set("page", String(next));
+        const result = await api.get<TunnelListResponse>(`/api/tunnels?${query}`);
+        matches.push(...result.tunnels);
+        last = result.pagination.totalPages;
+      }
+      return matches;
+    },
+    enabled: upgradeOpen,
+    refetchInterval: (query) => query.state.data?.some((tunnel) => upgradeInProgress(tunnel)) ? 3000 : false
   });
   const { data: tenantCodesData } = useQuery({
     queryKey: ["tenant-codes"],
@@ -91,8 +111,9 @@ export function TunnelsPage() {
   const lastResult = pagination ? Math.min(pagination.page * pagination.pageSize, pagination.total) : 0;
   return (
     <div className="page">
-      <PageHeader title="Tunnels" eyebrow="Tunnel inventory" actions={<><button className="button button-secondary" onClick={refreshAll} disabled={refreshingIds.size > 0 || !data?.tunnels.length}><RefreshCw size={15} className={refreshingIds.size > 0 ? "spin-icon" : undefined} />{refreshingIds.size > 0 ? "Refreshing..." : "Refresh"}</button><button className="button button-primary" type="button" onClick={() => { setCloneSource(null); setOnboardOpen(true); }}><Plus size={16} />Onboard tunnel</button></>} />
+      <PageHeader title="Tunnels" eyebrow="Tunnel inventory" actions={<><button className="button button-secondary" onClick={refreshAll} disabled={refreshingIds.size > 0 || !data?.tunnels.length}><RefreshCw size={15} className={refreshingIds.size > 0 ? "spin-icon" : undefined} />{refreshingIds.size > 0 ? "Refreshing..." : "Refresh"}</button><button className="button button-secondary" type="button" onClick={() => setUpgradeOpen(true)} disabled={!data?.tunnels.length}><ArrowUpCircle size={15} />Upgrade</button><button className="button button-primary" type="button" onClick={() => { setCloneSource(null); setOnboardOpen(true); }}><Plus size={16} />Onboard tunnel</button></>} />
       <OnboardTunnelDialog open={onboardOpen} cloneSource={cloneSource} onClose={() => { setOnboardOpen(false); setCloneSource(null); }} />
+      <UpgradeDialog open={upgradeOpen} tunnels={upgradeData ?? []} onClose={() => setUpgradeOpen(false)} />
       <div className="toolbar">
         <label className="search-box"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search tunnels or hostnames" /></label>
         <div className="toolbar-tenant-filter"><SearchableSelect name="tenantCodeFilter" options={tenantCodeOptions} value={tenantCode} ariaLabel="Filter by tenant code" emptyMessage="No matching tenant" onValueChange={setTenantCode} /></div>

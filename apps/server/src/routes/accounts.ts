@@ -3,7 +3,8 @@ import { z } from "zod";
 import { config } from "../config.js";
 import { writeAudit } from "../lib/audit.js";
 import { requireAuth } from "../lib/auth.js";
-import { CloudflareClient } from "../lib/cloudflare.js";
+import { CloudflareClient, type CloudflareTunnel } from "../lib/cloudflare.js";
+import { cloudflaredVersionNumber, compareCloudflaredVersions } from "../lib/cloudflared-release.js";
 import { pool, withTransaction } from "../lib/database.js";
 import { appendNameFilter, nameFilterFields, validateNameFilter } from "../lib/name-filter.js";
 import { executionVariablesSchema } from "../lib/execution-variables.js";
@@ -107,6 +108,13 @@ export async function synchronizeAccount(id: string): Promise<AccountSyncResult>
   return promise;
 }
 
+// cloudflared can also update itself, so what Cloudflare sees connected is
+// more current than what the installer once reported.
+function connectedCloudflaredVersion(tunnel: CloudflareTunnel): string | null {
+  const versions = (tunnel.connections ?? []).flatMap((connection) => cloudflaredVersionNumber(connection.client_version) ?? []);
+  return versions.sort(compareCloudflaredVersions)[0] ?? null;
+}
+
 async function synchronizeAccountOnce(id: string): Promise<AccountSyncResult> {
   const result = await pool.query(
     "SELECT provider_mode, cf_account_id, api_token_encrypted FROM cloudflare_accounts WHERE id = $1",
@@ -137,9 +145,10 @@ async function synchronizeAccountOnce(id: string): Promise<AccountSyncResult> {
         await db.query(
           `UPDATE tunnels
               SET cf_tunnel_status = $1, last_connected_at = $2, updated_at = now(),
+                  cloudflared_version = COALESCE($5, cloudflared_version),
                   rdp_status = CASE WHEN $1 <> 'healthy' AND rdp_status = 'ready' THEN 'failed' ELSE rdp_status END
             WHERE account_id = $3 AND cf_tunnel_id = $4`,
-          [status, tunnel.conns_active_at ?? null, id, tunnel.id]
+          [status, tunnel.conns_active_at ?? null, id, tunnel.id, connectedCloudflaredVersion(tunnel)]
         );
       }
       await db.query(

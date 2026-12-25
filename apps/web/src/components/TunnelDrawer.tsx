@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "../api";
-import { emptyExecutionStats, type AppSettings, type ArgumentBindings, type CloudflareAccount, type DiagnoseResult, type EnrollmentResult, type ExecutionStats, type ExecutionVariables, type ManagedScript, type ManagedScriptSummary, type ScriptArgument, type Tunnel, type TunnelCommandExecution, type TunnelDeletePreflight, type TunnelEnrollment, type TunnelRoute, type UnenrollmentResult } from "../types";
+import { emptyExecutionStats, type AppSettings, type ArgumentBindings, type CloudflareAccount, type DiagnoseResult, type EnrollmentResult, type ExecutionStats, type ExecutionVariables, type ManagedScript, type ManagedScriptSummary, type ScriptArgument, type Tunnel, type TunnelCommandExecution, type TunnelDeletePreflight, type TunnelEnrollment, type TunnelRoute, type UnenrollmentResult, type UpgradeComponent } from "../types";
 import { ConnectivityEditor, connectivityPayload, validatePublications, type DraftPublication } from "./ConnectivityEditor";
 import { CopyButton } from "./CopyButton";
 import { useDrawers, type TunnelDrawerTab } from "./DrawerContext";
@@ -18,6 +18,7 @@ import { Modal } from "./Modal";
 import { ScriptEditor } from "./ScriptEditor";
 import { SearchableSelect } from "./SearchableSelect";
 import { SideDrawer } from "./SideDrawer";
+import { ComponentVersionLabel, UpgradeDialog } from "./UpgradeDialog";
 import { StatusBadge, activeEnrollmentPlatform, cfmanSelfPublication, isCfmanSelfTunnel, tunnelNeedsFastPolling, tunnelOnlineStatus } from "./StatusBadge";
 
 export type { TunnelDrawerTab };
@@ -44,6 +45,7 @@ export function TunnelDrawer({ tunnelId, tab, initialExpandEnrollmentId, initial
   const [wafRoute, setWafRoute] = useState<TunnelRoute | null>(null);
   const [enableSshOpen, setEnableSshOpen] = useState(false);
   const [troubleshootOpen, setTroubleshootOpen] = useState(false);
+  const [upgradeComponent, setUpgradeComponent] = useState<UpgradeComponent | null>(null);
   const [tunnelVariablesOpen, setTunnelVariablesOpen] = useState(false);
   const { data: detailData } = useQuery({
     queryKey: ["tunnel-detail", tunnelId],
@@ -70,7 +72,7 @@ export function TunnelDrawer({ tunnelId, tab, initialExpandEnrollmentId, initial
     refetchInterval: (query) => query.state.data?.enrollments.some((enrollment) => ["never_run", "running", "unenroll_pending"].includes(enrollmentDisplayStatus(enrollment))) ? 2000 : false
   });
   const enrollmentPagination = enrollmentData?.pagination;
-  useEffect(() => { setEditingConnectivity(false); setTroubleshootOpen(false); setEnrollmentPage(1); }, [tunnelId]);
+  useEffect(() => { setEditingConnectivity(false); setTroubleshootOpen(false); setUpgradeComponent(null); setEnrollmentPage(1); }, [tunnelId]);
   useEffect(() => {
     if (enrollmentPagination && enrollmentPage > enrollmentPagination.totalPages) setEnrollmentPage(enrollmentPagination.totalPages);
   }, [enrollmentPage, enrollmentPagination]);
@@ -237,6 +239,10 @@ export function TunnelDrawer({ tunnelId, tab, initialExpandEnrollmentId, initial
                   action lives on the value it changes instead of in the section header. */}
               <div><dt>Zone</dt><dd className="detail-value-row"><span>{currentTunnel.zoneName}</span>{!currentTunnel.cfTunnelId && !(currentTunnel.enrollments ?? []).some((enrollment) => enrollment.isCurrent) && <button className="button button-secondary button-small" type="button" title="Change account/zone" onClick={() => setReassigningZone(true)}><Settings2 size={14} />Change</button>}</dd></div>
               <div><dt>Tunnel</dt><dd>{currentTunnel.cfTunnelId ? currentTunnel.cfAccountId ? <a className="mono detail-link" href={`https://dash.cloudflare.com/${encodeURIComponent(currentTunnel.cfAccountId)}/tunnels/${encodeURIComponent(currentTunnel.cfTunnelId)}/overview`} target="_blank" rel="noreferrer" title="Open tunnel details in Cloudflare">{currentTunnel.cfTunnelName ?? currentTunnel.cfTunnelId}</a> : <span className="mono">{currentTunnel.cfTunnelName ?? currentTunnel.cfTunnelId}</span> : "Not provisioned"}</dd></div>
+              {currentTunnel.commandAgent && currentTunnel.components && <>
+                <div><dt>Command agent</dt><dd className="detail-value-row"><ComponentVersionLabel info={currentTunnel.components.commandAgent} /><button className="button button-secondary button-small" type="button" onClick={() => setUpgradeComponent("command_agent")}>Upgrade</button></dd></div>
+                <div><dt>cloudflared</dt><dd className="detail-value-row"><ComponentVersionLabel info={currentTunnel.components.cloudflared} /><button className="button button-secondary button-small" type="button" onClick={() => setUpgradeComponent("cloudflared")}>Upgrade</button></dd></div>
+              </>}
             </dl>
           </section>
           <div className="detail-actions">
@@ -303,6 +309,7 @@ export function TunnelDrawer({ tunnelId, tab, initialExpandEnrollmentId, initial
     {currentTunnel && <EnableSshDialog tunnel={currentTunnel} open={enableSshOpen} onClose={() => setEnableSshOpen(false)} />}
     {currentTunnel && <TroubleshootDialog tunnel={currentTunnel} open={troubleshootOpen} onClose={() => setTroubleshootOpen(false)} onManageWaf={(route) => { setTroubleshootOpen(false); setWafRoute(route); }} />}
     <ReassignZoneDialog open={reassigningZone} currentZoneId={currentTunnel?.zoneId ?? null} onClose={() => setReassigningZone(false)} onConfirm={(zoneId) => reassignZone.mutate(zoneId)} submitting={reassignZone.isPending} />
+    {currentTunnel && <UpgradeDialog open={upgradeComponent !== null} single tunnels={[currentTunnel]} initialComponent={upgradeComponent ?? "command_agent"} onClose={() => setUpgradeComponent(null)} />}
     <TunnelVariablesModal tunnel={currentTunnel ?? null} open={tunnelVariablesOpen} onClose={() => setTunnelVariablesOpen(false)} />
     </>
   );

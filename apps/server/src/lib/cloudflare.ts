@@ -21,6 +21,7 @@ export type CloudflareTunnel = {
   status?: CfTunnelStatus;
   token?: string;
   conns_active_at?: string;
+  connections?: Array<{ client_version?: string }>;
 };
 
 type CloudflareDnsRecord = {

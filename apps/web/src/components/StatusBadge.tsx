@@ -15,7 +15,7 @@ export function activeEnrollmentPlatform(tunnel: Pick<Tunnel, "enrollments">): "
 }
 
 const healthy = new Set(["active", "healthy", "verified", "installed", "enabled", "ready", "completed", "success", "succeeded", "connected", "waiting_for_new_enrollment", "online"]);
-const warning = new Set(["url_issued", "claimed", "provisioning", "connector_online", "inactive", "pending", "scheduled", "running", "timed_out", "staled", "unenroll_pending", "unenroll_failed", "unverified", "degraded"]);
+const warning = new Set(["url_issued", "claimed", "provisioning", "connector_online", "inactive", "pending", "scheduled", "running", "timed_out", "staled", "unenroll_pending", "unenroll_failed", "unverified", "degraded", "rolled_back"]);
 const danger = new Set(["failed", "cancelled", "unenroll_failed", "down", "invalid", "expired", "revoked", "offline"]);
 
 export function StatusBadge({ status, label: customLabel }: { status: string; label?: string }) {
