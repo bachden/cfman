@@ -159,7 +159,6 @@ tbody tr:hover td { background: #fbfcfb; }
 .status-neutral { color: #5e6962; background: #f0f3f1; border-color: #dce2de; }
 .connectivity-cell { display: inline-flex; align-items: center; gap: 6px; }
 .component-version { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 7px; }
-.upgrade-tag { padding: 3px 6px; color: #8b550f; background: #fff4e2; border: 1px solid #f1d8ac; border-radius: 3px; font-size: 8px; font-weight: 800; line-height: 1; white-space: nowrap; }
 .upgrade-dialog { display: flex; flex-direction: column; gap: 14px; }
 .upgrade-dialog .inline-note { margin: 0; }
 .upgrade-dialog .field-note { font-weight: 400; }

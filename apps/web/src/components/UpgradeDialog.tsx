@@ -19,11 +19,25 @@ export function upgradeInProgress(tunnel: Tunnel): boolean {
   return tunnel.latestUpgrade?.status === "scheduled" || tunnel.latestUpgrade?.status === "running";
 }
 
-export function ComponentVersionLabel({ info }: { info: ComponentVersion | null }) {
-  if (!info) return <span>Not installed</span>;
+// The one rendering of a component's state, so the tunnel list, the drawer and
+// the dialog cannot disagree. Null when nothing on the machine can be upgraded.
+export function ComponentStatusBadge({ tunnel, component }: { tunnel: Tunnel; component: UpgradeComponent }) {
+  const info = tunnel.commandAgent ? componentVersion(tunnel, component) : null;
+  if (!info) return null;
+  const upgrade = tunnel.latestUpgrade;
+  const installed = info.version ?? "unknown version";
+  if (upgrade?.component === component && upgradeInProgress(tunnel)) {
+    return <span title={`${upgrade.fromVersion ?? "unknown version"} to ${upgrade.targetVersion}`}><StatusBadge status="updating" label="updating..." /></span>;
+  }
+  if (info.outdated) return <span title={`Installed: ${installed}. Available: ${info.target}`}><StatusBadge status="pending" label="update available" /></span>;
+  if (info.outdated === null) return <span title="The installed version was never reported"><StatusBadge status="unknown" /></span>;
+  return <span title={`Installed: ${installed}`}><StatusBadge status="ready" label="up to date" /></span>;
+}
+
+export function ComponentVersionLabel({ tunnel, component }: { tunnel: Tunnel; component: UpgradeComponent }) {
   return <span className="component-version">
-    <code>{info.version ?? "Unknown"}</code>
-    {info.outdated && <span className="upgrade-tag" title={`Version ${info.target} is available`}>Update available</span>}
+    <code>{componentVersion(tunnel, component)?.version ?? "Unknown"}</code>
+    <ComponentStatusBadge tunnel={tunnel} component={component} />
   </span>;
 }
 
@@ -95,7 +109,7 @@ export function UpgradeDialog({ open, tunnels, single = false, initialComponent 
         ? "Everything published through the tunnel is interrupted for some seconds. If the tunnel does not come back, the machine restores its current version by itself."
         : "Scripts cannot run on the machine for some seconds. If the new agent does not start, the machine restores its current one by itself."} An upgrade can take a few minutes.</span></div>
       {single
-        ? candidates[0] && <dl className="detail-list"><div><dt>Installed</dt><dd><ComponentVersionLabel info={current} /></dd></div><div><dt>Upgrades to</dt><dd><code>{target}</code></dd></div></dl>
+        ? candidates[0] && <dl className="detail-list"><div><dt>Installed</dt><dd><ComponentVersionLabel tunnel={candidates[0]} component={component} /></dd></div><div><dt>Upgrades to</dt><dd><code>{target}</code></dd></div></dl>
         : <>
           <div className="upgrade-list-head"><span>{candidates.length} machine{candidates.length === 1 ? "" : "s"} with a command agent in this view, {selected.size} selected</span><button className="button button-secondary button-small" type="button" disabled={!outdated.length} onClick={() => setSelected(new Set(outdated.map((tunnel) => tunnel.id)))}>Select outdated ({outdated.length})</button></div>
           <div className="upgrade-list">{candidates.length ? candidates.map((tunnel) => {
@@ -104,8 +118,8 @@ export function UpgradeDialog({ open, tunnels, single = false, initialComponent 
             return <label key={tunnel.id} className="upgrade-row">
               <input type="checkbox" checked={selected.has(tunnel.id)} disabled={upgradeInProgress(tunnel)} onChange={() => toggle(tunnel.id)} />
               <span className="upgrade-row-name"><strong>{tunnel.displayName}</strong>{problem && <small>{problem}</small>}</span>
-              <ComponentVersionLabel info={componentVersion(tunnel, component)} />
-              {last?.component === component && <StatusBadge status={last.status} />}
+              <ComponentVersionLabel tunnel={tunnel} component={component} />
+              {last?.component === component && last.status !== "succeeded" && !upgradeInProgress(tunnel) && <StatusBadge status={last.status} />}
             </label>;
           }) : <div className="quiet-empty">No machine in this view can be upgraded remotely</div>}</div>
         </>}
