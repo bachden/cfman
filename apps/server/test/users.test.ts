@@ -122,14 +122,14 @@ test("staff cannot add, remove, enroll, or reconfigure even a tunnel they were g
     ["PUT", `/api/tunnels/${sharedTunnel}/execution-variables`],
     ["POST", `/api/tunnels/${sharedTunnel}/upgrades`],
     ["GET", "/api/users"], ["GET", "/api/accounts"], ["GET", "/api/audit"], ["GET", "/api/dashboard"],
-    ["GET", "/api/automation/rules"], ["POST", "/api/scripts"], ["PATCH", "/api/settings/mcp"], ["POST", "/api/settings/mcp/rotate"], ["PUT", "/api/settings/file-storage"]
+    ["GET", "/api/automation/rules"], ["POST", "/api/scripts"], ["PATCH", "/api/settings/mcp"], ["PUT", "/api/settings/file-storage"]
   ];
   for (const [method, url] of denied) {
     const response = await call("sam", method, url, method === "GET" ? undefined : {});
     assert.equal(response.statusCode, 403, `${method} ${url}: ${response.body}`);
   }
   const settings = (await call("sam", "GET", "/api/settings")).json().settings;
-  assert.deepEqual(Object.keys(settings).sort(), ["branding", "configured", "fileStorage", "publicBaseUrl"]);
+  assert.deepEqual(Object.keys(settings).sort(), ["branding", "configured", "fileStorage", "mcp", "publicBaseUrl"]);
 });
 
 test("the file store is open to staff like to anyone else", async () => {
@@ -143,18 +143,61 @@ test("the file store is open to staff like to anyone else", async () => {
   assert.equal((await app.inject({ method: "GET", url: "/api/files", headers: { host } })).statusCode, 401);
 });
 
-test("the MCP token works for tools but cannot manage users, and dies with its admin", async () => {
-  const enabled = await call("carol", "PATCH", "/api/settings/mcp", { enabled: true });
-  const headers = { host, authorization: `Bearer ${enabled.json().token}` };
-  assert.equal((await app.inject({ method: "GET", url: "/api/tunnels", headers })).statusCode, 200);
-  assert.equal((await app.inject({ method: "GET", url: "/api/users", headers })).statusCode, 401);
+const bearer = (token: string) => (method: Method, url: string, payload?: object) =>
+  app.inject({ method, url, headers: { host, authorization: `Bearer ${token}` }, ...(payload ? { payload } : {}) });
+
+async function issueToken(as: string, name: string, expiresAt?: string) {
+  const issued = await call(as, "POST", "/api/mcp-tokens", { name, ...(expiresAt ? { expiresAt } : {}) });
+  assert.equal(issued.statusCode, 201, issued.body);
+  return { id: issued.json().mcpToken.id as string, use: bearer(issued.json().token) };
+}
+
+test("an MCP token has the rights of its user and follows their role", async () => {
+  await call("root", "PATCH", "/api/settings/mcp", { enabled: true });
+  const staff = await issueToken("sam", "laptop");
+  const tunnels = await staff.use("GET", "/api/tunnels");
+  assert.deepEqual(tunnels.json().tunnels.map((tunnel: { id: string }) => tunnel.id), [sharedTunnel]);
+  assert.equal((await staff.use("GET", `/api/tunnels/${hiddenTunnel}`)).statusCode, 404);
+  assert.equal((await staff.use("GET", "/api/accounts")).statusCode, 403);
+  assert.equal((await staff.use("PATCH", "/api/settings/mcp", { enabled: false })).statusCode, 401);
+
+  const admin = await issueToken("carol", "laptop");
+  assert.equal((await admin.use("GET", "/api/accounts")).statusCode, 200);
+  assert.equal((await admin.use("GET", "/api/users")).statusCode, 401, "no token may manage users");
+  assert.equal((await call("root", "PATCH", `/api/users/${ids.carol}/role`, { role: "staff" })).statusCode, 200);
+  assert.equal((await admin.use("GET", "/api/accounts")).statusCode, 403);
+  assert.deepEqual((await admin.use("GET", "/api/tunnels")).json().tunnels, []);
 
   assert.equal((await call("root", "DELETE", `/api/users/${ids.carol}`)).statusCode, 200);
-  assert.equal((await app.inject({ method: "GET", url: "/api/tunnels", headers })).statusCode, 401);
+  assert.equal((await admin.use("GET", "/api/tunnels")).statusCode, 401);
   assert.equal((await call("carol", "GET", "/api/auth/me")).statusCode, 401);
-  assert.equal((await call("root", "GET", "/api/settings")).json().settings.mcp.enabled, false);
+  assert.equal((await staff.use("GET", "/api/tunnels")).statusCode, 200);
   const audit = (await call("root", "GET", "/api/audit")).json().entries;
-  assert.equal(audit.find((entry: { action: string }) => entry.action === "settings.mcp_access_updated" || entry.action.includes("mcp"))?.username, "carol");
+  assert.equal(audit.find((entry: { action: string; username: string }) => entry.action === "mcp_token.created" && entry.username === "carol")?.username, "carol");
+});
+
+test("users manage only their own MCP tokens, from a browser", async () => {
+  const own = await issueToken("sam", "short", new Date(Date.now() + 60_000).toISOString());
+  assert.equal((await own.use("GET", "/api/mcp-tokens")).statusCode, 401);
+  assert.equal((await own.use("POST", "/api/mcp-tokens", { name: "minted" })).statusCode, 401);
+  assert.equal((await call("sam", "POST", "/api/mcp-tokens", { name: "SHORT" })).statusCode, 409);
+  assert.equal((await call("sam", "POST", "/api/mcp-tokens", { name: "past", expiresAt: "2020-01-01T00:00:00Z" })).statusCode, 400);
+  assert.equal((await call("sam", "POST", "/api/mcp-tokens", { name: "local", expiresAt: "2099-01-01T00:00" })).statusCode, 400, "an expiry needs a timezone");
+
+  const listed = await call("sam", "GET", "/api/mcp-tokens");
+  assert.deepEqual(listed.json().tokens.map((token: { name: string }) => token.name), ["short", "laptop"]);
+  assert.equal(listed.body.includes("token_hash") || listed.body.includes("tokenHash"), false);
+  assert.deepEqual((await call("root", "GET", "/api/mcp-tokens")).json().tokens, []);
+  assert.equal((await call("root", "DELETE", `/api/mcp-tokens/${own.id}`)).statusCode, 404);
+
+  assert.equal((await own.use("GET", "/api/tunnels")).statusCode, 200);
+  await pool.query("UPDATE mcp_tokens SET expires_at = now() - interval '1 second' WHERE id = $1", [own.id]);
+  assert.equal((await own.use("GET", "/api/tunnels")).statusCode, 401);
+
+  const beforeReset = await issueToken("sam", "before reset");
+  assert.equal((await call("root", "POST", `/api/users/${ids.sam}/reset-password`, { password: PASSWORD })).statusCode, 200);
+  assert.equal((await beforeReset.use("GET", "/api/tunnels")).statusCode, 401);
+  await signIn("sam");
 });
 
 test("transferring ownership needs the password and leaves the old owner an admin", async () => {

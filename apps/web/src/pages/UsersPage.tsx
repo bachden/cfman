@@ -91,7 +91,7 @@ export function UsersPage() {
         action.mutate({ run: () => api.post(`/api/users/${target!.id}/reset-password`, { password }), done: `Password of ${target!.username} reset` });
       }}>
         <label className="field"><span className="field-label">New password</span><input name="password" type="text" autoComplete="off" minLength={10} maxLength={200} required autoFocus /></label>
-        <p className="field-note">{target?.username} is signed out everywhere and asked to change this password. At least 10 characters.</p>
+        <p className="field-note">{target?.username} is signed out everywhere, their MCP tokens are deleted, and they are asked to change this password. At least 10 characters.</p>
         <div className="form-actions">{cancel}<button className="button button-primary" type="submit" disabled={action.isPending}>{action.isPending ? "Resetting..." : "Reset password"}</button></div>
       </form>
     </Modal>
@@ -99,7 +99,7 @@ export function UsersPage() {
     <Modal open={dialog?.kind === "role"} title={`${target?.role === "admin" ? "Make staff" : "Make admin"} · ${target?.username ?? ""}`} onClose={close}>
       <div className="form-stack">
         <p className="field-note">{target?.role === "admin"
-          ? `${target.username} keeps Files but reaches no tunnel until you choose some for them. If they issued the MCP token, MCP is turned off.`
+          ? `${target.username} keeps Files but reaches no tunnel until you choose some for them.`
           : `${target?.username} will be able to do everything except add or remove admins. Their list of tunnels is cleared.`}</p>
         <div className="form-actions">{cancel}<button className="button button-primary" type="button" disabled={action.isPending} onClick={() => {
           const role = target!.role === "admin" ? "staff" : "admin";
@@ -122,7 +122,7 @@ export function UsersPage() {
 
     <Modal open={dialog?.kind === "delete"} title={`Delete ${target?.username ?? ""}`} onClose={close}>
       <div className="form-stack">
-        <p className="field-note">They are signed out immediately. What they did stays in the audit log under their name.{target?.role === "admin" ? " If they issued the MCP token, MCP is turned off." : ""} This cannot be undone.</p>
+        <p className="field-note">They are signed out and their MCP tokens stop working immediately. What they did stays in the audit log under their name. This cannot be undone.</p>
         <div className="form-actions">{cancel}<button className="button button-danger" type="button" disabled={action.isPending} onClick={() => action.mutate({ run: () => api.delete(`/api/users/${target!.id}`), done: `Deleted ${target!.username}` })}>{action.isPending ? "Deleting..." : "Delete user"}</button></div>
       </div>
     </Modal>

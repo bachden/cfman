@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Braces, Cloud, FolderOpen, Globe2, HardDrive, Plus, Sparkles, Trash2 } from "lucide-react";
+import { Braces, Cloud, FolderOpen, Globe2, HardDrive, Plus, ServerCog, Sparkles, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
-import { api } from "../api";
+import { ApiError, api } from "../api";
+import { CopyButton } from "../components/CopyButton";
 import { FieldHelp } from "../components/FieldHelp";
 import { InlineEdit, InlineField } from "../components/InlineEdit";
 import { PageHeader } from "../components/PageHeader";
@@ -21,7 +22,8 @@ const TABS = [
   { id: "access", label: "Public access" },
   { id: "branding", label: "Branding" },
   { id: "files", label: "File storage" },
-  { id: "variables", label: "Global environment variables" }
+  { id: "variables", label: "Global environment variables" },
+  { id: "mcp", label: "MCP server" }
 ] as const;
 
 const fetchSettings = () => api.get<SettingsResponse>("/api/settings");
@@ -44,6 +46,7 @@ export function SettingsPage() {
       {id === "branding" && <BrandingPanel branding={settings.branding} />}
       {id === "files" && <FileStoragePanel fileStorage={settings.fileStorage} />}
       {id === "variables" && <VariablesPanel variables={settings.executionVariables} />}
+      {id === "mcp" && <McpServerPanel mcp={settings.mcp} />}
     </section>)}
   </div>;
 }
@@ -145,6 +148,33 @@ function FileStoragePanel({ fileStorage }: { fileStorage: FileStorageInfo }) {
           {(draft, setDraft) => <><input className="inline-edit-number" aria-label="Maximum upload size in MB" type="number" min={MIN_UPLOAD_MB} max={MAX_UPLOAD_MB} step={1} value={draft} onChange={(event) => setDraft(event.target.value)} required /><span className="inline-edit-unit">MB</span></>}
         </InlineEdit>
       </InlineField>
+    </div>
+  </>;
+}
+
+function McpServerPanel({ mcp }: { mcp: AppSettings["mcp"] }) {
+  const queryClient = useQueryClient();
+  const save = useMutation({
+    mutationFn: (enabled: boolean) => api.patch<{ settings: AppSettings["mcp"] }>("/api/settings/mcp", { enabled }),
+    onSuccess: (data) => {
+      queryClient.setQueryData<SettingsResponse>(["settings"], (current) => current ? { settings: { ...current.settings, mcp: data.settings } } : current);
+      toast.success(data.settings.enabled ? "MCP server enabled" : "MCP server disabled");
+    },
+    onError: (error) => toast.error(error instanceof ApiError ? error.message : "Unable to update MCP server")
+  });
+  return <>
+    <header className="mcp-server-header">
+      <span><ServerCog size={19} /></span>
+      <div className="settings-heading-copy"><h2>MCP server</h2><small>Expose CFMan data and administrative operations to trusted MCP clients.</small></div>
+      <label className="switch-control">
+        <input type="checkbox" checked={mcp.enabled} disabled={save.isPending} onChange={(event) => save.mutate(event.target.checked)} />
+        <span aria-hidden="true" />
+        <strong>{mcp.enabled ? "Enabled" : "Disabled"}</strong>
+      </label>
+    </header>
+    <div className="settings-form">
+      <InlineField label="Endpoint"><div className="mcp-endpoint"><code>{mcp.endpoint}</code><CopyButton value={mcp.endpoint} /></div></InlineField>
+      <p className="field-note">Users create their own tokens in <Link to="/profile">My profile</Link>, and a token can do what its user can. Disabling the server rejects every MCP request and revokes outstanding upload URLs; tokens are kept.</p>
     </div>
   </>;
 }

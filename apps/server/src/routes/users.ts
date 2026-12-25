@@ -5,7 +5,6 @@ import { z } from "zod";
 import { writeAudit } from "../lib/audit.js";
 import { requireAdminSession } from "../lib/auth.js";
 import { pool, withTransaction } from "../lib/database.js";
-import { revokeIssuedCredentials } from "../lib/mcp-access.js";
 import { replaceTunnelAccess } from "../lib/staff-access.js";
 import type { AuthUser, UserRole } from "../types.js";
 
@@ -89,9 +88,8 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       const target = await lockManagedUser(client, actor, id);
       if (target.role === role) return;
       await client.query("UPDATE users SET role = $1, updated_at = now() WHERE id = $2", [role, id]);
-      // Neither set of rights outlives the role it came with.
+      // The tunnels given to them do not outlive the role.
       await replaceTunnelAccess(client, id, [], actor.id);
-      if (role === "staff") await revokeIssuedCredentials(id, client);
       await writeAudit({ actorUserId: actor.id, action: "user.role_changed", entityType: "user", entityId: id, details: { username: target.username, from: target.role, to: role }, ipAddress: request.ip }, client);
     });
     return { success: true };
@@ -104,7 +102,9 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
     await withTransaction(async (client) => {
       const target = await lockManagedUser(client, request.authUser!, id);
       await client.query("UPDATE users SET password_hash = $1, must_change_password = true, updated_at = now() WHERE id = $2", [passwordHash, id]);
+      // Whoever knew the old password may also have made themselves a token.
       await client.query("DELETE FROM sessions WHERE user_id = $1", [id]);
+      await client.query("DELETE FROM mcp_tokens WHERE user_id = $1", [id]);
       await writeAudit({ actorUserId: request.authUser!.id, action: "user.password_reset", entityType: "user", entityId: id, details: { username: target.username }, ipAddress: request.ip }, client);
     });
     return { success: true };
@@ -114,7 +114,6 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
     const { id } = userParams.parse(request.params);
     await withTransaction(async (client) => {
       const target = await lockManagedUser(client, request.authUser!, id);
-      await revokeIssuedCredentials(id, client);
       await client.query("UPDATE audit_logs SET actor_username = $1 WHERE actor_user_id = $2", [target.username, id]);
       await client.query("DELETE FROM users WHERE id = $1", [id]);
       await writeAudit({ actorUserId: request.authUser!.id, action: "user.deleted", entityType: "user", entityId: id, details: { username: target.username, role: target.role }, ipAddress: request.ip }, client);

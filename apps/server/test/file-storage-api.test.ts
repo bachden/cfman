@@ -29,7 +29,7 @@ before(async () => {
   pool = database.pool;
   await database.runMigrations();
   await database.seedRootUser();
-  await pool.query("TRUNCATE audit_logs, enrollments, tunnels, zones, cloudflare_accounts, sessions RESTART IDENTITY CASCADE");
+  await pool.query("TRUNCATE mcp_tokens, audit_logs, enrollments, tunnels, zones, cloudflare_accounts, sessions RESTART IDENTITY CASCADE");
   const { buildApp } = await import("../src/app.js");
   app = await buildApp();
 
@@ -400,7 +400,7 @@ test("an upload URL cannot leave its folder, and replaces a file only when creat
   assert.equal(anonymous.statusCode, 401);
 });
 
-test("an upload URL dies when it expires and when the MCP token is rotated", async () => {
+test("an upload URL dies when it expires and with the MCP token it was requested with", async () => {
   const put = (url: string) => app.inject({ method: "PUT", url: `${url}late.txt`, headers: { host }, payload: "late" });
   assert.equal((await put("/api/public/uploads/not-a-token/")).statusCode, 401);
 
@@ -408,10 +408,19 @@ test("an upload URL dies when it expires and when the MCP token is rotated", asy
   await pool.query("UPDATE file_upload_urls SET expires_at = now() - interval '1 second'");
   assert.equal((await put(expired)).statusCode, 401);
 
-  const revoked = await uploadUrl({ folder: "incoming" });
-  const rotated = await app.inject({ method: "POST", url: "/api/settings/mcp/rotate", headers: session() });
-  assert.equal(rotated.statusCode, 200, rotated.body);
-  assert.equal((await put(revoked)).statusCode, 401);
+  await app.inject({ method: "PATCH", url: "/api/settings/mcp", headers: session(), payload: { enabled: true } });
+  const tokenExpiry = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  const issued = await app.inject({ method: "POST", url: "/api/mcp-tokens", headers: session(), payload: { name: "uploads", expiresAt: tokenExpiry } });
+  assert.equal(issued.statusCode, 201, issued.body);
+  const requested = await app.inject({ method: "POST", url: "/api/files/upload-urls", headers: { host, authorization: `Bearer ${issued.json().token}` }, payload: { folder: "incoming" } });
+  assert.equal(requested.statusCode, 201, requested.body);
+  assert.equal(requested.json().expiresAt, tokenExpiry, "an upload URL must not outlive its token");
+  const url = new URL(requested.json().uploadUrl).pathname;
+  const fromWeb = await uploadUrl({ folder: "incoming" });
+  assert.equal((await put(url)).statusCode, 201);
+  await app.inject({ method: "DELETE", url: `/api/mcp-tokens/${issued.json().mcpToken.id}`, headers: session() });
+  assert.equal((await put(url)).statusCode, 401);
+  assert.notEqual((await put(fromWeb)).statusCode, 401);
 });
 
 test("the settings upload limit applies to an upload URL", async () => {

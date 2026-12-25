@@ -33,7 +33,7 @@ before(async () => {
   pool = database.pool;
   await database.runMigrations();
   await database.seedRootUser();
-  await pool.query("TRUNCATE audit_logs, enrollments, tunnels, zones, cloudflare_accounts, sessions RESTART IDENTITY CASCADE");
+  await pool.query("TRUNCATE mcp_tokens, audit_logs, enrollments, tunnels, zones, cloudflare_accounts, sessions RESTART IDENTITY CASCADE");
   const { buildApp } = await import("../src/app.js");
   app = await buildApp();
   await app.listen({ host: "127.0.0.1", port: 0 });
@@ -337,8 +337,8 @@ test("a machine that hangs up as soon as it has every byte is not a failure", as
 test("the upload command from the MCP tool gets a large file past a proxy that limits and drops requests", async () => {
   // Enabling shows the token only the first time, and the schema outlives a run.
   await call("PATCH", "/api/settings/mcp", { enabled: true });
-  const issued = await call("POST", "/api/settings/mcp/rotate");
-  assert.equal(issued.status, 200, JSON.stringify(issued.body));
+  const issued = await call("POST", "/api/mcp-tokens", { name: "remote files" });
+  assert.equal(issued.status, 201, JSON.stringify(issued.body));
   const tool = async (name: string, args: Record<string, unknown>): Promise<any> => {
     const response = await realFetch(`${origin}/mcp`, {
       method: "POST",

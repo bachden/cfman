@@ -794,21 +794,16 @@ tbody tr:hover td { background: #fbfcfb; }
 .switch-control input:disabled + span { opacity: .55; }
 .switch-control strong { color: var(--ink); font-size: 9px; }
 .mcp-settings-body { padding-top: 18px; display: flex; flex-direction: column; gap: 16px; }
-.mcp-metadata { margin: 0; display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(120px, .7fr) minmax(140px, .8fr) minmax(140px, .8fr); border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
-.mcp-metadata > div { min-width: 0; padding: 12px; display: flex; flex-direction: column; gap: 7px; border-right: 1px solid var(--line); }
-.mcp-metadata > div:last-child { border-right: 0; }
-.mcp-metadata dt { color: var(--muted); text-transform: uppercase; font-size: 8px; font-weight: 800; }
-.mcp-metadata dd { min-width: 0; margin: 0; display: flex; align-items: center; gap: 7px; font-size: 9px; font-weight: 650; }
-.mcp-metadata dd code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mcp-metadata .button { min-height: 26px; height: 26px; padding: 0 8px; flex: 0 0 auto; font-size: 8px; }
+.mcp-token-list { border: 1px solid var(--line); border-radius: 5px; }
+.mcp-token-list tbody tr:last-child td { border-bottom: 0; }
+.mcp-endpoint { min-width: 0; display: flex; align-items: center; gap: 7px; font-size: 10px; }
+.mcp-endpoint code { min-width: 0; overflow-wrap: anywhere; }
 .mcp-secret-panel { padding: 13px; display: flex; flex-direction: column; gap: 10px; color: #66410e; background: var(--amber-soft); border: 1px solid #edcf9c; border-radius: 5px; }
 .mcp-secret-panel > div:first-child { display: flex; flex-direction: column; gap: 3px; }
 .mcp-secret-panel strong { font-size: 10px; }
 .mcp-secret-panel span { font-size: 9px; }
 .mcp-secret-value { min-width: 0; display: flex; align-items: center; gap: 9px; }
 .mcp-secret-value code { min-width: 0; flex: 1; padding: 9px 10px; overflow-x: auto; color: var(--ink); background: rgba(255, 255, 255, .7); border: 1px solid #e5c383; border-radius: 4px; font-size: 9px; white-space: nowrap; }
-.mcp-actions { display: flex; align-items: center; gap: 12px; }
-.mcp-actions > span { color: var(--muted); font-size: 9px; }
 /* No overflow clipping: the AI agent picker carries a field-help tooltip that has
    to escape the card. Corners are rounded on the edge children instead. */
 .mcp-helper { min-width: 0; border: 1px solid var(--line); border-radius: 5px; }
@@ -1075,14 +1070,11 @@ tbody tr:hover td { background: #fbfcfb; }
   .tunnel-drawer-tabs button { flex: 0 0 auto; }
   .publication-route { grid-template-columns: 55px 12px minmax(0, 1fr); }
   .publication-route-actions { grid-column: 1 / -1; justify-content: flex-start; }
-  .mcp-settings-section > header { align-items: flex-start; flex-wrap: wrap; }
-  .mcp-settings-section .switch-control { margin-left: 45px; }
-  .mcp-metadata { grid-template-columns: 1fr 1fr; }
-  .mcp-metadata > div:nth-child(2) { border-right: 0; }
-  .mcp-metadata > div:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
+  .settings-section > .mcp-server-header { align-items: flex-start; flex-wrap: wrap; }
+  .mcp-server-header .switch-control { margin-left: 45px; }
   .mcp-client-picker { grid-template-columns: 1fr; }
-  .mcp-secret-value, .mcp-actions { align-items: stretch; flex-direction: column; }
-  .mcp-secret-value .button, .mcp-actions .button { align-self: flex-start; }
+  .mcp-secret-value { align-items: stretch; flex-direction: column; }
+  .mcp-secret-value .button { align-self: flex-start; }
   .settings-tabs { overflow-x: auto; }
   .settings-tabs button { flex: 0 0 auto; }
   .account-profile { grid-template-columns: 1fr; }

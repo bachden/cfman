@@ -70,7 +70,7 @@ export async function requireMcpAuth(request: FastifyRequest, reply: FastifyRepl
   }
   const user = await authenticateMcpToken(token);
   if (!user) {
-    await reply.code(401).send({ error: "MCP is disabled or the bearer token is invalid" });
+    await reply.code(401).send({ error: "MCP is disabled, or the bearer token is invalid or expired" });
     return;
   }
   request.authUser = { ...user, sessionId: null };
@@ -96,7 +96,7 @@ export async function requireAdmin(request: FastifyRequest, reply: FastifyReply)
   if (!reply.sent) await refuseStaff(request, reply);
 }
 
-/** Owner or admin in a browser. The MCP token is refused: it must not be able to mint credentials. */
+/** Owner or admin in a browser. An MCP token is refused: it must not be able to mint credentials. */
 export async function requireAdminSession(request: FastifyRequest, reply: FastifyReply): Promise<void> {
   await requireSessionAuth(request, reply);
   if (!reply.sent) await refuseStaff(request, reply);

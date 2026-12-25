@@ -165,7 +165,7 @@ The file store is open to every user: staff can browse, upload, rename, and dele
 
 Staff can map any variable that applies to a tunnel, global and account variables included, to a script argument, and so read its value.
 
-The MCP token has administrator access and stops working when the admin who issued it is deleted or made staff. It cannot manage users.
+Every user can create MCP tokens for themselves. A token has the rights of its user, follows their role when it changes, and stops working when they are deleted or an admin resets their password. No token can manage users or create tokens.
 
 ## Production build
 
@@ -285,7 +285,7 @@ If Cloudflare is still propagating a newly-created RDP hostname, the UI keeps re
 
 ## MCP server
 
-CFMan can expose its control-plane capabilities to AI agents over the MCP Streamable HTTP transport. Open **My profile** (your name at the bottom of the sidebar) as an owner or admin, enable **MCP server**, and save the generated token immediately. The full token is shown only when it is first issued or rotated; PostgreSQL stores only its SHA-256 hash.
+CFMan can expose its control-plane capabilities to AI agents over the MCP Streamable HTTP transport. As an owner or admin, turn it on in **Settings > MCP server**, then every user creates their own tokens in **My profile** (their name at the bottom of the sidebar). A token has a name and, optionally, an expiry, and is shown only once, when it is created; PostgreSQL stores only its SHA-256 hash.
 
 The endpoint follows the configured public base URL:
 
@@ -319,9 +319,9 @@ To upload a file, an agent calls `cfman_create_upload_url` with a destination fo
 curl --fail-with-body -T ./report.pdf "https://cfman.example.com/api/public/uploads/<token>/"
 ```
 
-The URL accepts any number of files into that folder and its subfolders until it expires (one hour by default, 24 hours at most), and refuses to replace an existing file unless it was created with `overwrite`. The upload limit in **Settings** applies; Cloudflare also caps a proxied request body, at 100 MB on the Free and Pro plans. Rotating the MCP token or disabling the MCP server revokes every outstanding upload URL.
+The URL accepts any number of files into that folder and its subfolders until it expires (one hour by default, 24 hours at most), and refuses to replace an existing file unless it was created with `overwrite`. The upload limit in **Settings** applies; Cloudflare also caps a proxied request body, at 100 MB on the Free and Pro plans. An upload URL stops working when the MCP token it was requested with expires or is deleted, and disabling the MCP server revokes every outstanding one.
 
-MCP bearer tokens have full administrator access. Rotating a token immediately invalidates the old value, and disabling the MCP server rejects all MCP requests. Keep the token in a secret store or environment variable, never in source control or agent prompts that may be retained externally.
+An MCP token can do whatever its user can, which for an owner or admin is full administrator access. Deleting a token invalidates it immediately, and disabling the MCP server rejects all MCP requests. Keep the token in a secret store or environment variable, never in source control or agent prompts that may be retained externally.
 
 ## Local control-plane tunnel
 

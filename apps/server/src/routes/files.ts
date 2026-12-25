@@ -154,7 +154,7 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
 
     instance.post("/api/files/upload-urls", { preHandler: requireUser }, async (request, reply) => {
       const body = uploadUrlBody.parse(request.body);
-      const created = await createUploadUrl({ ...body, userId: request.authUser!.id });
+      const created = await createUploadUrl({ ...body, userId: request.authUser!.id, mcpTokenId: request.authUser!.mcpTokenId });
       await writeAudit({
         actorUserId: request.authUser!.id,
         action: "file_storage.upload_url_created",

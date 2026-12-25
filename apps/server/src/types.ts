@@ -7,7 +7,9 @@ export type AuthUser = {
   username: string;
   role: UserRole;
   mustChangePassword: boolean;
+  /** Null when the request came in with an MCP token. */
   sessionId: string | null;
+  mcpTokenId?: string;
 };
 
 export type DatabaseClient = PoolClient;

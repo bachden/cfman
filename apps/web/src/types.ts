@@ -95,10 +95,16 @@ export type AppSettings = {
   mcp: {
     enabled: boolean;
     endpoint: string;
-    tokenHint: string | null;
-    rotatedAt: string | null;
-    lastUsedAt: string | null;
   };
+};
+
+export type McpToken = {
+  id: string;
+  name: string;
+  tokenHint: string;
+  expiresAt: string | null;
+  lastUsedAt: string | null;
+  createdAt: string;
 };
 
 export type Zone = {

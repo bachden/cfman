@@ -1,20 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, LogOut, RefreshCw, ServerCog, ShieldCheck } from "lucide-react";
-import { useMemo, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { KeyRound, LogOut, Plus, ServerCog, ShieldCheck, Trash2 } from "lucide-react";
+import { useMemo, useState, type FormEvent } from "react";
+import { Link, useLocation } from "react-router-dom";
 import { toast } from "sonner";
 import { ApiError, api } from "../api";
 import { CopyButton } from "../components/CopyButton";
 import { ROLE_LABELS, useCurrentUser } from "../components/CurrentUser";
 import { FieldHelp } from "../components/FieldHelp";
 import { InlineEdit } from "../components/InlineEdit";
+import { Modal } from "../components/Modal";
 import { PageHeader } from "../components/PageHeader";
-import type { AppSettings } from "../types";
-
-type McpSettingsResponse = {
-  settings: AppSettings["mcp"];
-  token?: string;
-};
+import type { AppSettings, McpToken } from "../types";
 
 function formatDate(value: string | null): string {
   return value ? new Date(value).toLocaleString() : "Never";
@@ -167,68 +163,83 @@ export function ProfilePage({ onLogout, onPasswordChanged }: { onLogout: () => v
         </InlineEdit>
       </div>
     </section>
-    {user.isAdmin && <McpServerSection />}
+    <McpAccessSection />
     <section className="settings-section danger-section"><div><h2>Current session</h2><span>Signed in as {user.username}</span></div><button className="button button-danger" onClick={() => void logout()}><LogOut size={16} />Sign out</button></section>
   </div>;
 }
 
-function McpServerSection() {
+function McpAccessSection() {
+  const user = useCurrentUser();
   const queryClient = useQueryClient();
-  const [mcpToken, setMcpToken] = useState<string | null>(null);
+  const [created, setCreated] = useState<{ mcpToken: McpToken; token: string } | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [deleting, setDeleting] = useState<McpToken | null>(null);
   const [mcpClient, setMcpClient] = useState<McpClientId>("claude-code");
   const { data: settingsData } = useQuery({
     queryKey: ["settings"],
     queryFn: () => api.get<{ settings: AppSettings }>("/api/settings")
   });
-  const updateMcp = useMutation({
-    mutationFn: (enabled: boolean) => api.patch<McpSettingsResponse>("/api/settings/mcp", { enabled }),
-    onSuccess: (data) => {
-      queryClient.setQueryData<{ settings: AppSettings }>(["settings"], (current) => current ? { settings: { ...current.settings, mcp: data.settings } } : current);
-      setMcpToken(data.token ?? null);
-      toast.success(data.settings.enabled ? "MCP server enabled" : "MCP server disabled");
-    },
-    onError: (requestError) => toast.error(requestError instanceof ApiError ? requestError.message : "Unable to update MCP server")
-  });
-  const rotateMcp = useMutation({
-    mutationFn: () => api.post<McpSettingsResponse>("/api/settings/mcp/rotate"),
-    onSuccess: (data) => {
-      queryClient.setQueryData<{ settings: AppSettings }>(["settings"], (current) => current ? { settings: { ...current.settings, mcp: data.settings } } : current);
-      setMcpToken(data.token ?? null);
-      toast.success("MCP token rotated");
-    },
-    onError: (requestError) => toast.error(requestError instanceof ApiError ? requestError.message : "Unable to rotate MCP token")
+  const { data: tokenData, error: tokenError } = useQuery({
+    queryKey: ["mcp-tokens"],
+    queryFn: () => api.get<{ tokens: McpToken[] }>("/api/mcp-tokens")
   });
   const mcp = settingsData?.settings.mcp;
+  const createToken = useMutation({
+    mutationFn: (body: { name: string; expiresAt: string | null }) => api.post<{ mcpToken: McpToken; token: string }>("/api/mcp-tokens", body),
+    onSuccess: async (data) => {
+      setCreated(data);
+      setCreating(false);
+      await queryClient.invalidateQueries({ queryKey: ["mcp-tokens"] });
+    },
+    onError: (failure) => toast.error(failure instanceof ApiError ? failure.fields?.[0]?.message ?? failure.message : "Unable to create the token")
+  });
+  const deleteToken = useMutation({
+    mutationFn: (token: McpToken) => api.delete(`/api/mcp-tokens/${token.id}`),
+    onSuccess: async (_result, token) => {
+      setDeleting(null);
+      setCreated((current) => current?.mcpToken.id === token.id ? null : current);
+      await queryClient.invalidateQueries({ queryKey: ["mcp-tokens"] });
+      toast.success(`Deleted ${token.name}`);
+    },
+    onError: (failure) => toast.error(failure instanceof ApiError ? failure.message : "Unable to delete the token")
+  });
+  const submitToken = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const expiresAt = form.get("expiresAt")?.toString();
+    // The input holds browser-local time; the API takes an absolute one.
+    createToken.mutate({ name: form.get("name")?.toString().trim() ?? "", expiresAt: expiresAt ? new Date(expiresAt).toISOString() : null });
+  };
   const mcpClientProfile = MCP_CLIENTS.find((client) => client.id === mcpClient) ?? MCP_CLIENTS[0]!;
   const mcpConfig = useMemo(
     () => mcpClientProfile.buildConfig(mcp?.endpoint ?? "https://cfman.example.com/mcp"),
     [mcpClientProfile, mcp?.endpoint]
   );
 
-  return <section className="settings-section mcp-settings-section">
+  return <section className="settings-section">
     <header>
       <span><ServerCog size={19} /></span>
-      <div className="settings-heading-copy"><h2>MCP server</h2><small>Expose CFMan data and administrative operations to trusted MCP clients.</small></div>
-      <label className="switch-control">
-        <input type="checkbox" checked={mcp?.enabled ?? false} disabled={!mcp || updateMcp.isPending} onChange={(event) => updateMcp.mutate(event.target.checked)} />
-        <span aria-hidden="true" />
-        <strong>{mcp?.enabled ? "Enabled" : "Disabled"}</strong>
-      </label>
+      <div className="settings-heading-copy"><h2>MCP access</h2><small>Tokens let an MCP client act as you, with the same rights you have here.</small></div>
+      <button className="button button-secondary button-small" type="button" onClick={() => setCreating(true)}><Plus size={14} />Token</button>
     </header>
     <div className="mcp-settings-body">
-      <dl className="mcp-metadata">
-        <div><dt>Endpoint</dt><dd><code>{mcp?.endpoint ?? "Loading..."}</code>{mcp?.endpoint && <CopyButton value={mcp.endpoint} />}</dd></div>
-        <div><dt>Token</dt><dd>{mcp?.tokenHint ? <code>{mcp.tokenHint}</code> : "Not issued"}</dd></div>
-        <div><dt>Last used</dt><dd>{formatDate(mcp?.lastUsedAt ?? null)}</dd></div>
-        <div><dt>Last rotated</dt><dd>{formatDate(mcp?.rotatedAt ?? null)}</dd></div>
-      </dl>
-      {mcpToken && <div className="mcp-secret-panel">
-        <div><strong>Save this token now</strong><span>It is shown only once. Rotating it immediately invalidates the previous token.</span></div>
-        <div className="mcp-secret-value"><code>{mcpToken}</code><CopyButton value={mcpToken} label="Copy token" /></div>
+      {mcp && !mcp.enabled && <p className="field-note">The MCP server is off, so clients cannot connect. {user.isAdmin ? <>Turn it on in <Link to="/settings?tab=mcp">Settings</Link>.</> : "Ask an administrator to turn it on."}</p>}
+      {created && <div className="mcp-secret-panel">
+        <div><strong>Save the token {created.mcpToken.name} now</strong><span>It is shown only once.</span></div>
+        <div className="mcp-secret-value"><code>{created.token}</code><CopyButton value={created.token} label="Copy token" /></div>
       </div>}
-      <div className="mcp-actions">
-        <button className="button button-secondary" type="button" disabled={!mcp?.enabled || rotateMcp.isPending} onClick={() => rotateMcp.mutate()}><RefreshCw size={15} />{rotateMcp.isPending ? "Rotating..." : "Rotate token"}</button>
-        <span>Bearer tokens grant full administrator access through MCP.</span>
+      <div className="mcp-token-list table-scroll">
+        {!tokenData?.tokens.length
+          ? <div className="quiet-empty">{tokenError ? tokenError.message : tokenData ? "No tokens yet." : "Loading tokens..."}</div>
+          : <table><thead><tr><th>Name</th><th>Expires</th><th>Last used</th><th>Created</th><th aria-label="Actions" /></tr></thead><tbody>
+            {tokenData.tokens.map((token) => <tr key={token.id}>
+              <td><div className="primary-cell"><strong>{token.name}</strong><span><code>{token.tokenHint}</code></span></div></td>
+              <td>{token.expiresAt && new Date(token.expiresAt).getTime() <= Date.now() ? <span className="warning-text">Expired</span> : formatDate(token.expiresAt)}</td>
+              <td>{formatDate(token.lastUsedAt)}</td>
+              <td>{formatDate(token.createdAt)}</td>
+              <td><div className="file-row-actions"><button className="icon-button" type="button" title="Delete token" aria-label={`Delete token ${token.name}`} onClick={() => setDeleting(token)}><Trash2 size={15} /></button></div></td>
+            </tr>)}
+          </tbody></table>}
       </div>
       <div className="mcp-helper">
         <div><strong>Client configuration</strong><span>Pick the agent you use to get its snippet, config file, and transport.</span></div>
@@ -245,10 +256,23 @@ function McpServerSection() {
             <div><dt>macOS</dt><dd><code>{mcpClientProfile.macosPath}</code></dd></div>
           </dl>
         </div>
-        <div className="mcp-config-head"><code>CFMAN_MCP_TOKEN={mcpToken ?? "<token shown after enable or rotate>"}</code><CopyButton value={mcpConfig} label="Copy config" /></div>
+        <div className="mcp-config-head"><code>CFMAN_MCP_TOKEN={created?.token ?? "<token shown when created>"}</code><CopyButton value={mcpConfig} label="Copy config" /></div>
         <pre><code>{mcpConfig}</code></pre>
         <ul className="mcp-client-notes">{mcpClientProfile.notes.map((note) => <li key={note}>{note}</li>)}</ul>
       </div>
     </div>
+    <Modal open={creating} title="New MCP token" onClose={() => setCreating(false)}>
+      <form className="form-stack" onSubmit={submitToken}>
+        <label className="field"><span className="field-label">Name</span><input name="name" autoComplete="off" maxLength={80} placeholder="Claude Code on my laptop" required autoFocus /></label>
+        <label className="field"><span className="field-label">Expires (optional) <FieldHelp text="In your local time. The token stops working at this moment. Leave empty for a token that works until you delete it." /></span><input name="expiresAt" type="datetime-local" /></label>
+        <div className="form-actions"><button className="button button-secondary cancel-button-left" type="button" onClick={() => setCreating(false)}>Cancel</button><button className="button button-primary" type="submit" disabled={createToken.isPending}>{createToken.isPending ? "Creating..." : "Create token"}</button></div>
+      </form>
+    </Modal>
+    <Modal open={deleting !== null} title={`Delete ${deleting?.name ?? ""}`} onClose={() => setDeleting(null)}>
+      <div className="form-stack">
+        <p className="field-note">Clients using this token are disconnected immediately, and upload URLs they requested stop working. This cannot be undone.</p>
+        <div className="form-actions"><button className="button button-secondary cancel-button-left" type="button" onClick={() => setDeleting(null)}>Cancel</button><button className="button button-danger" type="button" disabled={deleteToken.isPending} onClick={() => deleteToken.mutate(deleting!)}>{deleteToken.isPending ? "Deleting..." : "Delete token"}</button></div>
+      </div>
+    </Modal>
   </section>;
 }

@@ -16,6 +16,7 @@ import { dashboardRoutes } from "./routes/dashboard.js";
 import { enrollmentRoutes } from "./routes/enrollment.js";
 import { fileRoutes } from "./routes/files.js";
 import { mcpRoutes } from "./routes/mcp.js";
+import { mcpTokenRoutes } from "./routes/mcp-tokens.js";
 import { remoteFileRoutes } from "./routes/remote-files.js";
 import { settingsRoutes } from "./routes/settings.js";
 import { scriptRoutes } from "./routes/scripts.js";
@@ -84,6 +85,7 @@ export async function buildApp() {
   await notificationRoutes(app);
   await automationRoutes(app);
   await settingsRoutes(app);
+  await mcpTokenRoutes(app);
   await mcpRoutes(app);
 
   const webRoot = join(dirname(fileURLToPath(import.meta.url)), "../../web/dist");

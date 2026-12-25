@@ -19,7 +19,7 @@ before(async () => {
   await database.runMigrations();
   await database.seedRootUser();
   await pool.query(`
-    TRUNCATE audit_logs, tunnel_command_executions, managed_script_versions, managed_scripts, mcp_access, app_settings, enrollments, tunnels, zones, cloudflare_accounts, sessions RESTART IDENTITY CASCADE
+    TRUNCATE audit_logs, tunnel_command_executions, managed_script_versions, managed_scripts, mcp_access, mcp_tokens, app_settings, enrollments, tunnels, zones, cloudflare_accounts, sessions RESTART IDENTITY CASCADE
   `);
   const { buildApp } = await import("../src/app.js");
   app = await buildApp();
@@ -72,7 +72,9 @@ test("enables MCP and exposes structured tools with reusable identifiers", async
   });
   assert.equal(enabled.statusCode, 200, enabled.body);
   assert.equal(enabled.json().settings.enabled, true);
-  mcpToken = enabled.json().token;
+  const issued = await app.inject({ method: "POST", url: "/api/mcp-tokens", headers: { cookie: sessionCookie }, payload: { name: "token 1" } });
+  assert.equal(issued.statusCode, 201, issued.body);
+  mcpToken = issued.json().token;
   assert.match(mcpToken, /^cfman_mcp_/);
 
   const unauthorized = await app.inject({
@@ -145,29 +147,29 @@ test("enables MCP and exposes structured tools with reusable identifiers", async
   ]);
 });
 
-test("rotating or disabling MCP immediately invalidates its bearer token", async () => {
-  const rotated = await app.inject({ method: "POST", url: "/api/settings/mcp/rotate", headers: { cookie: sessionCookie } });
-  assert.equal(rotated.statusCode, 200, rotated.body);
-  const rotatedToken = rotated.json().token as string;
-  assert.notEqual(rotatedToken, mcpToken);
-
-  const oldToken = await app.inject({
+test("deleting a token or disabling MCP immediately invalidates it, other tokens keep working", async () => {
+  const listTools = (token: string) => app.inject({
     method: "POST",
     url: "/mcp",
-    headers: { authorization: `Bearer ${mcpToken}`, accept: "application/json, text/event-stream" },
+    headers: { authorization: `Bearer ${token}`, accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25" },
     payload: { jsonrpc: "2.0", id: 7, method: "tools/list", params: {} }
   });
-  assert.equal(oldToken.statusCode, 401, oldToken.body);
+  const second = await app.inject({ method: "POST", url: "/api/mcp-tokens", headers: { cookie: sessionCookie }, payload: { name: "second" } });
+  assert.equal(second.statusCode, 201, second.body);
+  const secondToken = second.json().token as string;
+  assert.equal((await listTools(mcpToken)).statusCode, 200);
 
-  const disabled = await app.inject({ method: "PATCH", url: "/api/settings/mcp", headers: { cookie: sessionCookie }, payload: { enabled: false } });
-  assert.equal(disabled.statusCode, 200, disabled.body);
-  const disabledToken = await app.inject({
-    method: "POST",
-    url: "/mcp",
-    headers: { authorization: `Bearer ${rotatedToken}`, accept: "application/json, text/event-stream" },
-    payload: { jsonrpc: "2.0", id: 8, method: "tools/list", params: {} }
-  });
-  assert.equal(disabledToken.statusCode, 401, disabledToken.body);
+  const removed = await app.inject({ method: "DELETE", url: `/api/mcp-tokens/${second.json().mcpToken.id}`, headers: { cookie: sessionCookie } });
+  assert.equal(removed.statusCode, 200, removed.body);
+  assert.equal((await listTools(secondToken)).statusCode, 401);
+  assert.equal((await listTools(mcpToken)).statusCode, 200);
+
+  const setEnabled = (enabled: boolean) => app.inject({ method: "PATCH", url: "/api/settings/mcp", headers: { cookie: sessionCookie }, payload: { enabled } });
+  assert.equal((await setEnabled(false)).statusCode, 200);
+  assert.equal((await listTools(mcpToken)).statusCode, 401);
+  const issuedWhileOff = await app.inject({ method: "POST", url: "/api/mcp-tokens", headers: { cookie: sessionCookie }, payload: { name: "made while off" } });
+  assert.equal(issuedWhileOff.statusCode, 201, issuedWhileOff.body);
+  assert.equal((await listTools(issuedWhileOff.json().token)).statusCode, 401, "issuing a token must not turn MCP on");
 });
 
 test("creates a mock account with its first zone", async () => {
@@ -612,8 +614,8 @@ test("filters named listing APIs and MCP tools case-insensitively", async () => 
     headers: { cookie: sessionCookie },
     payload: { enabled: true }
   });
-  const rotated = await app.inject({ method: "POST", url: "/api/settings/mcp/rotate", headers: { cookie: sessionCookie } });
-  assert.equal(rotated.statusCode, 200, rotated.body);
+  const rotated = await app.inject({ method: "POST", url: "/api/mcp-tokens", headers: { cookie: sessionCookie }, payload: { name: "token 4" } });
+  assert.equal(rotated.statusCode, 201, rotated.body);
   const token = rotated.json().token as string;
   const callTool = async (id: number, name: string, args: Record<string, unknown>) => {
     const response = await app.inject({
@@ -1545,10 +1547,11 @@ test("executes a script through the configured tunnel command agent", async () =
     assert.equal(failed.json().success, false);
     const rotatedMcp = await app.inject({
       method: "POST",
-      url: "/api/settings/mcp/rotate",
-      headers: { cookie: sessionCookie }
+      url: "/api/mcp-tokens",
+      headers: { cookie: sessionCookie },
+      payload: { name: "inline checks" }
     });
-    assert.equal(rotatedMcp.statusCode, 200, rotatedMcp.body);
+    assert.equal(rotatedMcp.statusCode, 201, rotatedMcp.body);
     const inline = await app.inject({
       method: "POST",
       url: "/mcp",
@@ -2019,8 +2022,8 @@ test("tracks enrollment history and issues cleanup for a running tunnel", async 
   assert.ok(cloudflareResources.rows[0].rdp_target_id);
   assert.ok(cloudflareResources.rows[0].rdp_vnet_id);
 
-  const rotatedMcp = await app.inject({ method: "POST", url: "/api/settings/mcp/rotate", headers: { cookie: sessionCookie } });
-  assert.equal(rotatedMcp.statusCode, 200, rotatedMcp.body);
+  const rotatedMcp = await app.inject({ method: "POST", url: "/api/mcp-tokens", headers: { cookie: sessionCookie }, payload: { name: "token 5" } });
+  assert.equal(rotatedMcp.statusCode, 201, rotatedMcp.body);
   const originalFetch = globalThis.fetch;
   let scheduledScript = "";
   globalThis.fetch = async (input, init) => {

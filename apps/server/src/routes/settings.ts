@@ -4,7 +4,7 @@ import { writeAudit } from "../lib/audit.js";
 import { BRAND_ICONS, MAX_UPLOAD_MB, MIN_UPLOAD_MB, getBranding, getPublicBaseUrlSetting, normalizePublicBaseUrl, setBranding, setMaxUploadMb, setPublicBaseUrl } from "../lib/app-settings.js";
 import { requireAdmin, requireAdminSession, requireUser } from "../lib/auth.js";
 import { withTransaction } from "../lib/database.js";
-import { getMcpAccessSetting, rotateMcpToken, setMcpEnabled } from "../lib/mcp-access.js";
+import { isMcpEnabled, setMcpEnabled } from "../lib/mcp-access.js";
 import { isStaff } from "../lib/staff-access.js";
 import { fileStorageSettings } from "../lib/storage/index.js";
 import { executionVariablesSchema, getGlobalExecutionVariables } from "../lib/execution-variables.js";
@@ -33,7 +33,7 @@ const brandingSchema = z.object({
 });
 
 async function settingsResponse() {
-  const [publicSetting, mcpAccess, executionVariables, branding, fileStorage] = await Promise.all([getPublicBaseUrlSetting(), getMcpAccessSetting(), getGlobalExecutionVariables(), getBranding(), fileStorageSettings()]);
+  const [publicSetting, mcpEnabled, executionVariables, branding, fileStorage] = await Promise.all([getPublicBaseUrlSetting(), isMcpEnabled(), getGlobalExecutionVariables(), getBranding(), fileStorageSettings()]);
   return {
     ...publicSetting,
     executionVariables,
@@ -42,7 +42,7 @@ async function settingsResponse() {
     // bucket, endpoint, and credentials stay in the service environment.
     fileStorage,
     mcp: {
-      ...mcpAccess,
+      enabled: mcpEnabled,
       endpoint: `${publicSetting.publicBaseUrl}/mcp`
     }
   };
@@ -53,8 +53,8 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     const settings = await settingsResponse();
     if (!isStaff(request.authUser!)) return { settings };
     // Only what the web app needs to draw itself.
-    const { publicBaseUrl, configured, branding, fileStorage } = settings;
-    return { settings: { publicBaseUrl, configured, branding, fileStorage } };
+    const { publicBaseUrl, configured, branding, fileStorage, mcp } = settings;
+    return { settings: { publicBaseUrl, configured, branding, fileStorage, mcp } };
   });
 
   app.put("/api/settings", { preHandler: requireAdmin }, async (request) => {
@@ -136,8 +136,8 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
 
   app.patch("/api/settings/mcp", { preHandler: requireAdminSession }, async (request) => {
     const body = mcpSettingsSchema.parse(request.body);
-    const result = await withTransaction(async (client) => {
-      const updated = await setMcpEnabled(body.enabled, request.authUser!.id, client);
+    await withTransaction(async (client) => {
+      await setMcpEnabled(body.enabled, request.authUser!.id, client);
       await writeAudit({
         actorUserId: request.authUser!.id,
         action: body.enabled ? "settings.mcp_enabled" : "settings.mcp_disabled",
@@ -146,32 +146,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
         details: { enabled: body.enabled },
         ipAddress: request.ip
       }, client);
-      return updated;
     });
-    const publicSetting = await getPublicBaseUrlSetting();
-    return {
-      settings: { ...result.setting, endpoint: `${publicSetting.publicBaseUrl}/mcp` },
-      ...(result.token ? { token: result.token } : {})
-    };
-  });
-
-  app.post("/api/settings/mcp/rotate", { preHandler: requireAdminSession }, async (request) => {
-    const result = await withTransaction(async (client) => {
-      const updated = await rotateMcpToken(request.authUser!.id, client);
-      await writeAudit({
-        actorUserId: request.authUser!.id,
-        action: "settings.mcp_token_rotated",
-        entityType: "settings",
-        entityId: "mcp_access",
-        details: { tokenHint: updated.setting.tokenHint },
-        ipAddress: request.ip
-      }, client);
-      return updated;
-    });
-    const publicSetting = await getPublicBaseUrlSetting();
-    return {
-      settings: { ...result.setting, endpoint: `${publicSetting.publicBaseUrl}/mcp` },
-      token: result.token
-    };
+    return { settings: (await settingsResponse()).mcp };
   });
 }

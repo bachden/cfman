@@ -18,16 +18,18 @@ export async function createUploadUrl(input: {
   overwrite: boolean;
   expiresInSeconds: number;
   userId: string;
+  mcpTokenId?: string | undefined;
 }): Promise<{ uploadUrl: string; folder: string; overwrite: boolean; expiresAt: string }> {
   const folder = requireStoragePath(input.folder);
   if ((await fileStorage().stat(folder))?.kind === "file") throw new StorageError(`${folder} is a file, not a folder`, 409);
   const token = createOpaqueToken();
   await pool.query("DELETE FROM file_upload_urls WHERE expires_at <= now()");
+  // Never outlives the MCP token it was requested with.
   const created = await pool.query(
-    `INSERT INTO file_upload_urls(token_hash, folder, overwrite, created_by, expires_at)
-     VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))
+    `INSERT INTO file_upload_urls(token_hash, folder, overwrite, created_by, mcp_token_id, expires_at)
+     VALUES ($1, $2, $3, $4, $5, LEAST(now() + make_interval(secs => $6), (SELECT t.expires_at FROM mcp_tokens t WHERE t.id = $5)))
      RETURNING expires_at`,
-    [hashToken(token), folder, input.overwrite, input.userId, input.expiresInSeconds]
+    [hashToken(token), folder, input.overwrite, input.userId, input.mcpTokenId ?? null, input.expiresInSeconds]
   );
   return {
     // The trailing slash is what makes `curl -T file <url>` append the file's
