@@ -1445,9 +1445,15 @@ ${windowsAgentProgram(agentToken)}
   Set-Content -Path $agentScript -Value $agentProgram -Encoding UTF8
   $taskName = "CFManCommandAgent"
   $taskAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \`"$agentScript\`""
-  $taskTrigger = New-ScheduledTaskTrigger -AtStartup
+  # The repeating trigger brings the agent back if anything stops it between boots;
+  # IgnoreNew below makes it a no-op while the agent is running.
+  $taskTrigger = @(
+    (New-ScheduledTaskTrigger -AtStartup),
+    (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650))
+  )
   $taskPrincipal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
-  $taskSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Days 3650)
+  # Task Scheduler defaults stop a task when a laptop is unplugged and refuse to start it on battery.
+  $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Days 3650)
   Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger $taskTrigger -Principal $taskPrincipal -Settings $taskSettings -Force | Out-Null
   Start-ScheduledTask -TaskName $taskName
   for ($attempt = 0; $attempt -lt 10; $attempt++) {

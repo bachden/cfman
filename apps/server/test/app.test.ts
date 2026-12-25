@@ -520,6 +520,8 @@ test("allocates a tunnel and issues bootstrap URLs", async () => {
   assert.match(windowsScript.body, /CloudflareManCommandAgent/);
   assert.match(windowsScript.body, /ReadLineAsync/);
   assert.match(windowsScript.body, /New-ScheduledTaskAction/);
+  assert.match(windowsScript.body, /-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries/);
+  assert.match(windowsScript.body, /New-ScheduledTaskTrigger -Once .*-RepetitionInterval/);
   assert.match(windowsScript.body, /X-Cloudflare-Man-Agent-Token/);
   assert.match(windowsScript.body, /sc\.exe failure cloudflared/);
   assert.match(windowsScript.body, /RestartCount 999/);
