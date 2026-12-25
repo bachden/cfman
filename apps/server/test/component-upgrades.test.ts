@@ -198,3 +198,30 @@ test("starts upgrades in bulk and reports each machine", async () => {
   assert.equal(body.results.find((item: { tunnelId: string }) => item.tunnelId === missing).error, "Tunnel not found");
   assert.equal(launchers.length, 1);
 });
+
+test("an upgrade whose script was never fetched stops blocking the machine", async () => {
+  const { expireUnlaunchedUpgrades } = await import("../src/lib/component-upgrades.js");
+  assert.equal((await start({ component: "cloudflared", version: "2026.12.2" })).statusCode, 202);
+  assert.match((await start({ component: "command_agent" })).json().error, /Another upgrade/);
+
+  await pool.query("UPDATE tunnel_component_upgrades SET created_at = now() - interval '4 minutes'");
+  await expireUnlaunchedUpgrades();
+
+  const [abandoned] = await history();
+  assert.equal(abandoned.status, "timed_out");
+  assert.match(abandoned.error, /never fetched the upgrade script/);
+  assert.equal((await start({ component: "command_agent" })).statusCode, 202, "the machine takes a new upgrade");
+});
+
+test("an upgrade the machine did fetch keeps its full lifetime", async () => {
+  assert.equal((await start({ component: "cloudflared", version: "2026.12.2" })).statusCode, 202);
+  const token = launchedToken();
+  assert.equal((await app.inject({ method: "GET", url: `/api/public/upgrades/${token}/script` })).statusCode, 200);
+
+  const { expireUnlaunchedUpgrades } = await import("../src/lib/component-upgrades.js");
+  await pool.query("UPDATE tunnel_component_upgrades SET created_at = now() - interval '4 minutes'");
+  await expireUnlaunchedUpgrades();
+
+  assert.equal((await history())[0].status, "scheduled", "the machine is still working on it");
+  assert.deepEqual((await report({ token, status: "succeeded", step: "complete", message: "done" })).json(), { recorded: true });
+});

@@ -1,4 +1,4 @@
-import { expireStaleUpgrades } from "./component-upgrades.js";
+import { expireStaleUpgrades, expireUnlaunchedUpgrades } from "./component-upgrades.js";
 import { pool } from "./database.js";
 
 // Command agents execute asynchronously and may report after a server restart.
@@ -34,15 +34,25 @@ async function reconcileExpiredEnrollments(): Promise<void> {
 export async function runStartupReconciliation(): Promise<void> {
   await reconcileOrphanedCommandExecutions();
   await reconcileExpiredEnrollments();
+  await expireUnlaunchedUpgrades();
   await expireStaleUpgrades();
+}
+
+// A machine runs one upgrade at a time, so a dead one blocks the next until
+// something clears it. The enrollment sweep's quarter of an hour is far too
+// long to leave an operator looking at a button that will not move.
+export function scheduleUpgradeSweep(intervalMs = 60 * 1000): void {
+  const timer = setInterval(() => {
+    void Promise.all([expireUnlaunchedUpgrades(), expireStaleUpgrades()]).catch(() => undefined);
+  }, intervalMs);
+  timer.unref();
 }
 
 export function scheduleExpiredEnrollmentSweep(intervalMs = 15 * 60 * 1000): void {
   const timer = setInterval(() => {
     void Promise.all([
       reconcileExpiredEnrollments(),
-      reconcileOrphanedCommandExecutions(),
-      expireStaleUpgrades()
+      reconcileOrphanedCommandExecutions()
     ]).catch(() => undefined);
   }, intervalMs);
   timer.unref();

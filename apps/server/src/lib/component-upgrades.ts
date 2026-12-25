@@ -16,6 +16,12 @@ type Platform = "windows" | "unix";
 // rollback. An upgrade nobody reported on by then is given up on.
 const UPGRADE_LIFETIME_MS = 20 * 60 * 1000;
 
+// The launcher's only job is to download the upgrade script, which takes
+// seconds. Waiting out the whole lifetime for one that never did is wasted:
+// the machine holds its single upgrade slot the entire time, and the tab for
+// the other component reads "upgrade in progress" with nothing running.
+const LAUNCH_GRACE_MS = 3 * 60 * 1000;
+
 export class UpgradeError extends Error {
   constructor(public readonly statusCode: number, message: string) {
     super(message);
@@ -42,6 +48,26 @@ export function describeComponents(input: {
       outdated: cloudflared ? compareCloudflaredVersions(cloudflared, config.CLOUDFLARED_VERSION) < 0 : null
     }
   };
+}
+
+/**
+ * Gives up on an upgrade whose script the machine never fetched.
+ *
+ * The launcher reports its own failures, but over the same public base URL it
+ * just failed to download from - a machine that cannot reach this server
+ * cannot tell it so either, and the upgrade would sit 'scheduled' until its
+ * lifetime ran out. Not fetching the script is the one failure this server
+ * can see by itself, so it is the one that must not wait.
+ */
+export async function expireUnlaunchedUpgrades(): Promise<void> {
+  const baseUrl = await getPublicBaseUrl();
+  await pool.query(
+    `UPDATE tunnel_component_upgrades
+        SET status = 'timed_out', finished_at = now(), error = $2
+      WHERE status = 'scheduled' AND started_at IS NULL
+        AND created_at <= now() - ($1 || ' milliseconds')::interval`,
+    [String(LAUNCH_GRACE_MS), `The machine never fetched the upgrade script. Check that it can reach ${baseUrl}.`]
+  );
 }
 
 export async function expireStaleUpgrades(): Promise<void> {
@@ -112,6 +138,7 @@ export async function startUpgrade(input: {
     throw new UpgradeError(409, `${input.component === "cloudflared" ? "cloudflared" : "The command agent"} is already at version ${targetVersion}`);
   }
 
+  await expireUnlaunchedUpgrades();
   const token = createOpaqueToken();
   const inserted = await pool.query(
     `INSERT INTO tunnel_component_upgrades(
@@ -158,6 +185,10 @@ export async function buildUpgradeScript(token: string): Promise<{ platform: Pla
   );
   const upgrade = found.rows[0];
   if (!upgrade) return null;
+  await pool.query(
+    "UPDATE tunnel_component_upgrades SET started_at = COALESCE(started_at, now()) WHERE id = $1",
+    [upgrade.id]
+  );
   const script = upgradeScript({
     platform: upgrade.platform,
     component: upgrade.component,
