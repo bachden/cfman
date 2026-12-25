@@ -1,10 +1,15 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import { config } from "../config.js";
 
 const encryptionKey = Buffer.from(config.ENCRYPTION_KEY, "hex");
 
 export function hashToken(value: string): string {
   return createHash("sha256").update(value).digest("hex");
+}
+
+/** For values short enough to be guessed from a plain hash if the database leaked. */
+export function hashWithKey(value: string): string {
+  return createHmac("sha256", encryptionKey).update(value).digest("hex");
 }
 
 export function createOpaqueToken(): string {

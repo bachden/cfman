@@ -20,6 +20,7 @@ import { mcpTokenRoutes } from "./routes/mcp-tokens.js";
 import { remoteFileRoutes } from "./routes/remote-files.js";
 import { settingsRoutes } from "./routes/settings.js";
 import { scriptRoutes } from "./routes/scripts.js";
+import { twoFactorRoutes } from "./routes/two-factor.js";
 import { tunnelRoutes } from "./routes/tunnels.js";
 import { upgradeRoutes } from "./routes/upgrades.js";
 import { userRoutes } from "./routes/users.js";
@@ -73,6 +74,7 @@ export async function buildApp() {
 
   app.get("/health", async () => ({ status: "ok" }));
   await authRoutes(app);
+  await twoFactorRoutes(app);
   await userRoutes(app);
   await accountRoutes(app);
   await tunnelRoutes(app);

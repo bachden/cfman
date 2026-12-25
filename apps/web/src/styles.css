@@ -822,6 +822,14 @@ tbody tr:hover td { background: #fbfcfb; }
 .mcp-config-head { min-width: 0; padding: 8px 10px; display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid #34453b; background: #223129; }
 .mcp-config-head code { min-width: 0; overflow: hidden; color: #a9c4b4; text-overflow: ellipsis; white-space: nowrap; font-size: 8px; }
 .mcp-helper pre { max-width: 100%; margin: 0; padding: 14px; overflow: auto; color: #d9eee2; background: #18221d; font-size: 9px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.backup-codes-panel { margin-top: 18px; }
+.backup-codes-panel ul { margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; list-style: none; }
+.backup-codes-panel li { padding: 7px 10px; color: var(--ink); background: rgba(255, 255, 255, .7); border: 1px solid #e5c383; border-radius: 4px; font-size: 12px; text-align: center; }
+.backup-codes-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.two-factor-qr { display: grid; place-items: center; }
+.two-factor-qr svg { border: 1px solid var(--line); border-radius: 5px; }
+.two-factor-key { display: flex; align-items: center; gap: 9px; }
+.two-factor-key code { min-width: 0; flex: 1; font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; }
 .account-profile { margin: 0; display: grid; grid-template-columns: repeat(3, 1fr); }
 .account-profile > div { padding: 18px 10px 2px 0; display: flex; flex-direction: column; gap: 5px; }
 .account-profile dt { color: var(--muted); text-transform: uppercase; font-size: 8px; font-weight: 800; }

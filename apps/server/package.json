@@ -14,7 +14,8 @@
     "test": "NODE_ENV=test DATABASE_SCHEMA=test node --import tsx --test test/**/*.test.ts",
     "db:create": "tsx src/database-cli.ts create",
     "db:migrate": "tsx src/database-cli.ts migrate",
-    "db:seed": "tsx src/database-cli.ts seed"
+    "db:seed": "tsx src/database-cli.ts seed",
+    "db:reset-2fa": "tsx src/database-cli.ts reset-2fa"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.2",

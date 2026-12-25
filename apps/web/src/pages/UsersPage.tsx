@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRightLeft, KeyRound, Plus, Search, SlidersHorizontal, Trash2, UserCog } from "lucide-react";
+import { ArrowRightLeft, KeyRound, Plus, Search, SlidersHorizontal, Smartphone, Trash2, UserCog } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { api } from "../api";
@@ -8,7 +8,7 @@ import { Modal } from "../components/Modal";
 import { PageHeader } from "../components/PageHeader";
 import type { ManagedUser, Tunnel } from "../types";
 
-type Dialog = { kind: "access" | "password" | "role" | "delete" | "transfer"; user: ManagedUser };
+type Dialog = { kind: "access" | "password" | "two-factor" | "role" | "delete" | "transfer"; user: ManagedUser };
 
 const field = (event: FormEvent<HTMLFormElement>, name: string) => new FormData(event.currentTarget).get(name)?.toString() ?? "";
 
@@ -48,18 +48,20 @@ export function UsersPage() {
   return <div className="page">
     <PageHeader title="Users" eyebrow="Accounts and access" actions={<button className="button button-primary" type="button" onClick={() => setCreating(true)}><Plus size={16} />Add user</button>} />
     <section className="panel table-panel">
-      <div className="table-scroll"><table><thead><tr><th>User</th><th>Role</th><th>Tunnels</th><th>Last sign-in</th><th>Added</th><th aria-label="Actions" /></tr></thead><tbody>
+      <div className="table-scroll"><table><thead><tr><th>User</th><th>Role</th><th>2FA</th><th>Tunnels</th><th>Last sign-in</th><th>Added</th><th aria-label="Actions" /></tr></thead><tbody>
         {isLoading || error
-          ? <tr><td colSpan={6}><div className="quiet-empty">{error instanceof Error ? error.message : "Loading users..."}</div></td></tr>
+          ? <tr><td colSpan={7}><div className="quiet-empty">{error instanceof Error ? error.message : "Loading users..."}</div></td></tr>
           : data?.users.map((user) => <tr key={user.id}>
             <td><div className="primary-cell"><strong>{user.username}{user.id === me.id ? " (you)" : ""}</strong>{user.mustChangePassword && <span>Has not changed the initial password</span>}</div></td>
             <td><span className="scope-badge">{ROLE_LABELS[user.role]}</span></td>
+            <td>{user.twoFactorEnabled ? "On" : "Off"}</td>
             <td>{tunnelCount(user)}</td>
             <td>{user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString() : "Never"}</td>
             <td>{new Date(user.createdAt).toLocaleString()}</td>
             <td><div className="file-row-actions">
               {user.role === "staff" && <button className="icon-button" type="button" title="Choose tunnels" aria-label={`Choose tunnels of ${user.username}`} onClick={() => setDialog({ kind: "access", user })}><SlidersHorizontal size={15} /></button>}
               {manageable(user) && <button className="icon-button" type="button" title="Reset password" aria-label={`Reset password of ${user.username}`} onClick={() => setDialog({ kind: "password", user })}><KeyRound size={15} /></button>}
+              {manageable(user) && user.twoFactorEnabled && <button className="icon-button" type="button" title="Reset two-factor authentication" aria-label={`Reset two-factor authentication of ${user.username}`} onClick={() => setDialog({ kind: "two-factor", user })}><Smartphone size={15} /></button>}
               {me.isOwner && user.role !== "owner" && <button className="icon-button" type="button" title={user.role === "admin" ? "Make staff" : "Make admin"} aria-label={`${user.role === "admin" ? "Make staff" : "Make admin"}: ${user.username}`} onClick={() => setDialog({ kind: "role", user })}><UserCog size={15} /></button>}
               {me.isOwner && user.role !== "owner" && <button className="icon-button" type="button" title="Transfer ownership" aria-label={`Transfer ownership to ${user.username}`} onClick={() => setDialog({ kind: "transfer", user })}><ArrowRightLeft size={15} /></button>}
               {manageable(user) && <button className="icon-button" type="button" title="Delete user" aria-label={`Delete ${user.username}`} onClick={() => setDialog({ kind: "delete", user })}><Trash2 size={15} /></button>}
@@ -94,6 +96,13 @@ export function UsersPage() {
         <p className="field-note">{target?.username} is signed out everywhere, their MCP tokens are deleted, and they are asked to change this password. At least 10 characters.</p>
         <div className="form-actions">{cancel}<button className="button button-primary" type="submit" disabled={action.isPending}>{action.isPending ? "Resetting..." : "Reset password"}</button></div>
       </form>
+    </Modal>
+
+    <Modal open={dialog?.kind === "two-factor"} title={`Reset two-factor authentication · ${target?.username ?? ""}`} onClose={close}>
+      <div className="form-stack">
+        <p className="field-note">For someone who lost both their authenticator app and their backup codes. {target?.username} can then sign in with their password alone, until they set it up again. Make sure the request really comes from them.</p>
+        <div className="form-actions">{cancel}<button className="button button-danger" type="button" disabled={action.isPending} onClick={() => action.mutate({ run: () => api.post(`/api/users/${target!.id}/reset-two-factor`), done: `Two-factor authentication of ${target!.username} is off` })}>{action.isPending ? "Resetting..." : "Reset"}</button></div>
+      </div>
     </Modal>
 
     <Modal open={dialog?.kind === "role"} title={`${target?.role === "admin" ? "Make staff" : "Make admin"} · ${target?.username ?? ""}`} onClose={close}>

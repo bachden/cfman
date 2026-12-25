@@ -34,6 +34,7 @@ The onboarding flow is:
 - Paginated tunnel inventory and bulk refresh for the visible page.
 - Streamable HTTP MCP server with full control-plane read and write tools for AI agents.
 - Local users with owner, admin, and staff roles; staff reach only the tunnels they are given.
+- Optional two-factor sign-in with an authenticator app (TOTP) and backup codes.
 
 ## Architecture
 
@@ -166,6 +167,23 @@ The file store is open to every user: staff can browse, upload, rename, and dele
 Staff can map any variable that applies to a tunnel, global and account variables included, to a script argument, and so read its value.
 
 Every user can create MCP tokens for themselves. A token has the rights of its user, follows their role when it changes, and stops working when they are deleted or an admin resets their password. No token can manage users or create tokens.
+
+### Two-factor authentication
+
+Every user can turn it on under **My profile** with any authenticator app that supports TOTP. They then get ten backup codes, shown once; each works once in place of a code from the app. Turning it off or replacing the backup codes takes the password and a code.
+
+- Five wrong codes in a row lock that user's app codes for 15 minutes. Backup codes keep working and lift the lock.
+- It protects signing in from a browser. MCP tokens keep working without a code.
+- Someone who lost both the app and the backup codes needs a reset under **Users**: the owner can reset admins and staff, an admin can reset staff.
+- Nobody can reset the owner from the web app. Do it on the server, from the repository root:
+
+  ```bash
+  npm run db:reset-2fa root
+  # or, where only the build is installed
+  node apps/server/dist/database-cli.js reset-2fa root
+  ```
+
+Secrets are encrypted with `ENCRYPTION_KEY`, and backup codes are hashed with it. If the key changes, app and backup codes stop working and every user with two-factor on needs a reset.
 
 ## Production build
 

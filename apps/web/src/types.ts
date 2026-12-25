@@ -7,7 +7,10 @@ export type User = {
   mustChangePassword: boolean;
 };
 
+export type TwoFactorStatus = { enabled: boolean; enabledAt: string | null; backupCodesLeft: number };
+
 export type ManagedUser = User & {
+  twoFactorEnabled: boolean;
   createdAt: string;
   lastLoginAt: string | null;
   /** The tunnels a staff member may reach; empty for anyone else, who reaches every one. */

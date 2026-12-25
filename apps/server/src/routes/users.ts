@@ -6,6 +6,7 @@ import { writeAudit } from "../lib/audit.js";
 import { requireAdminSession } from "../lib/auth.js";
 import { pool, withTransaction } from "../lib/database.js";
 import { replaceTunnelAccess } from "../lib/staff-access.js";
+import { removeTwoFactor } from "../lib/two-factor.js";
 import type { AuthUser, UserRole } from "../types.js";
 
 const username = z.string().trim().min(2).max(80)
@@ -53,6 +54,7 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/users", guard, async () => {
     const result = await pool.query(
       `SELECT u.id, u.username, u.role, u.must_change_password AS "mustChangePassword", u.created_at AS "createdAt",
+              EXISTS (SELECT 1 FROM user_two_factor f WHERE f.user_id = u.id AND f.enabled_at IS NOT NULL) AS "twoFactorEnabled",
               (SELECT max(l.created_at) FROM audit_logs l WHERE l.actor_user_id = u.id AND l.action = 'auth.login') AS "lastLoginAt",
               COALESCE((SELECT jsonb_agg(a.tunnel_id) FROM staff_tunnel_access a WHERE a.user_id = u.id), '[]'::jsonb) AS "tunnelIds"
          FROM users u
@@ -106,6 +108,17 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       await client.query("DELETE FROM sessions WHERE user_id = $1", [id]);
       await client.query("DELETE FROM mcp_tokens WHERE user_id = $1", [id]);
       await writeAudit({ actorUserId: request.authUser!.id, action: "user.password_reset", entityType: "user", entityId: id, details: { username: target.username }, ipAddress: request.ip }, client);
+    });
+    return { success: true };
+  });
+
+  // For somebody who lost both their authenticator app and their backup codes.
+  app.post("/api/users/:id/reset-two-factor", guard, async (request) => {
+    const { id } = userParams.parse(request.params);
+    await withTransaction(async (client) => {
+      const target = await lockManagedUser(client, request.authUser!, id);
+      if (!(await removeTwoFactor(id, client))) throw new UserError(409, `${target.username} does not use two-factor authentication`);
+      await writeAudit({ actorUserId: request.authUser!.id, action: "user.two_factor_reset", entityType: "user", entityId: id, details: { username: target.username }, ipAddress: request.ip }, client);
     });
     return { success: true };
   });

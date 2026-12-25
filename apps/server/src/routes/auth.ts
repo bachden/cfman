@@ -5,10 +5,13 @@ import { writeAudit } from "../lib/audit.js";
 import { createSession, requireSessionAuth, requireUser, SESSION_COOKIE, sessionCookieOptions } from "../lib/auth.js";
 import { pool, withTransaction } from "../lib/database.js";
 import { hashToken } from "../lib/security.js";
+import { verifySecondFactor } from "../lib/two-factor.js";
 
 const loginSchema = z.object({
   username: z.string().trim().min(1).max(80),
-  password: z.string().min(1).max(200)
+  password: z.string().min(1).max(200),
+  // Sent on a second attempt, once the first has answered twoFactorRequired.
+  code: z.string().trim().min(1).max(40).optional()
 });
 
 const changePasswordSchema = z.object({
@@ -20,7 +23,10 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/auth/login", { config: { rateLimit: { max: 8, timeWindow: "1 minute" } } }, async (request, reply) => {
     const body = loginSchema.parse(request.body);
     const result = await pool.query(
-      "SELECT id, username, role, password_hash, must_change_password FROM users WHERE lower(username) = lower($1)",
+      `SELECT u.id, u.username, u.role, u.password_hash, u.must_change_password, f.enabled_at IS NOT NULL AS two_factor_enabled
+         FROM users u
+         LEFT JOIN user_two_factor f ON f.user_id = u.id
+        WHERE lower(u.username) = lower($1)`,
       [body.username]
     );
     const user = result.rows[0];
@@ -28,8 +34,18 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       await writeAudit({ action: "auth.login_failed", entityType: "user", entityId: body.username, ipAddress: request.ip });
       return reply.code(401).send({ error: "Invalid username or password" });
     }
+    let method: "totp" | "backup_code" | undefined;
+    if (user.two_factor_enabled) {
+      if (!body.code) return { twoFactorRequired: true };
+      const check = await verifySecondFactor(user.id, body.code);
+      if (!check.ok) {
+        await writeAudit({ action: "auth.login_failed", entityType: "user", entityId: user.username, details: { reason: check.locked ? "two_factor_locked" : "two_factor_code" }, ipAddress: request.ip });
+        return reply.code(check.locked ? 429 : 401).send({ error: check.error });
+      }
+      method = check.method;
+    }
     await createSession(user.id, request, reply);
-    await writeAudit({ actorUserId: user.id, action: "auth.login", entityType: "user", entityId: user.id, ipAddress: request.ip });
+    await writeAudit({ actorUserId: user.id, action: "auth.login", entityType: "user", entityId: user.id, ...(method ? { details: { twoFactor: method } } : {}), ipAddress: request.ip });
     return { user: { id: user.id, username: user.username, role: user.role, mustChangePassword: user.must_change_password } };
   });
 

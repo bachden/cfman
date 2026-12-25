@@ -10,6 +10,7 @@ import { FieldHelp } from "../components/FieldHelp";
 import { InlineEdit } from "../components/InlineEdit";
 import { Modal } from "../components/Modal";
 import { PageHeader } from "../components/PageHeader";
+import { TwoFactorSection } from "../components/TwoFactorSection";
 import type { AppSettings, McpToken } from "../types";
 
 function formatDate(value: string | null): string {
@@ -163,6 +164,7 @@ export function ProfilePage({ onLogout, onPasswordChanged }: { onLogout: () => v
         </InlineEdit>
       </div>
     </section>
+    <TwoFactorSection />
     <McpAccessSection />
     <section className="settings-section danger-section"><div><h2>Current session</h2><span>Signed in as {user.username}</span></div><button className="button button-danger" onClick={() => void logout()}><LogOut size={16} />Sign out</button></section>
   </div>;
