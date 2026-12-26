@@ -35,6 +35,7 @@ The onboarding flow is:
 - Streamable HTTP MCP server with full control-plane read and write tools for AI agents.
 - Local users with owner, admin, and staff roles; staff reach only the tunnels they are given.
 - Optional two-factor sign-in with an authenticator app (TOTP) and backup codes.
+- Optional sign-in through Keycloak, whose roles decide who is an admin and who is staff.
 
 ## Architecture
 
@@ -228,6 +229,24 @@ Every user can turn it on under **My profile** with any authenticator app that s
   ```
 
 Secrets are encrypted with `ENCRYPTION_KEY`, and backup codes are hashed with it. If the key changes, app and backup codes stop working and every user with two-factor on needs a reset.
+
+### Sign-in with Keycloak
+
+The owner sets it up under **Settings → SSO**, a tab nobody else sees:
+
+1. In Keycloak, create an OpenID Connect client with **Client authentication** and **Standard flow** on. Add the redirect URI that the tab shows, `<public base URL>/api/auth/sso/callback`.
+2. Give the client two roles, `admin` and `staff`, and assign them to people or groups.
+3. In cfman, enter the realm URL (`https://keycloak.example.com/realms/<realm>`), the client ID, and the client secret, then turn SSO on. cfman reads the other endpoints from the realm, and the client secret is stored encrypted.
+
+The tab can also map differently named roles, or read realm roles in place of client roles. Realm roles are shared by every application in the realm, so check who already has a role before mapping it.
+
+- A user is added at their first sign-in. Admin wins if they have both roles; with neither they cannot sign in. New staff reach no tunnel until some are chosen for them.
+- Their role can only be changed in Keycloak. It is read at each sign-in, and a change clears their tunnels, staff permissions, and email, like a change made in cfman.
+- Their password and two-factor authentication are Keycloak's too.
+- The owner is always a user created in cfman, and ownership cannot be transferred to a Keycloak user. Signing in with a password stays available to every user created in cfman.
+- A Keycloak user whose username already exists in cfman is refused, not linked to that user.
+- Taking a role away or disabling someone in Keycloak does not end their open session, which lasts up to `SESSION_TTL_HOURS`, nor their MCP tokens. To cut them off at once, remove the role in Keycloak and then delete the user in cfman.
+- Turning SSO off locks out every Keycloak user, MCP tokens included, until it is turned on again.
 
 ## Production build
 

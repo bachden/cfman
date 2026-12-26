@@ -3,6 +3,7 @@ import { config } from "../config.js";
 import { pool } from "./database.js";
 import { createOpaqueToken, hashToken } from "./security.js";
 import { authenticateMcpToken } from "./mcp-access.js";
+import { SSO_USER_ALLOWED } from "./sso.js";
 import { permissionsOf } from "./staff-permissions.js";
 import { allows, isStaff, tunnelAccessLevel, type AccessLevel } from "./staff-access.js";
 
@@ -40,10 +41,10 @@ export async function requireSessionAuth(request: FastifyRequest, reply: Fastify
     return;
   }
   const result = await pool.query(
-    `SELECT u.id, u.username, u.role, u.email, u.must_change_password, s.id AS session_id
+    `SELECT u.id, u.username, u.role, u.email, u.must_change_password, u.sso_subject IS NOT NULL AS sso, s.id AS session_id
        FROM sessions s
        JOIN users u ON u.id = s.user_id
-      WHERE s.token_hash = $1 AND s.expires_at > now()`,
+      WHERE s.token_hash = $1 AND s.expires_at > now() AND ${SSO_USER_ALLOWED}`,
     [hashToken(token)]
   );
   const row = result.rows[0];
@@ -57,6 +58,7 @@ export async function requireSessionAuth(request: FastifyRequest, reply: Fastify
     username: row.username,
     role: row.role,
     mustChangePassword: row.must_change_password,
+    sso: row.sso,
     email: row.email,
     sessionId: row.session_id
   };
@@ -102,6 +104,12 @@ export async function requireAdmin(request: FastifyRequest, reply: FastifyReply)
 export async function requireAdminSession(request: FastifyRequest, reply: FastifyReply): Promise<void> {
   await requireSessionAuth(request, reply);
   if (!reply.sent) await refuseStaff(request, reply);
+}
+
+/** The owner in a browser, for what decides who gets in. */
+export async function requireOwnerSession(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  await requireSessionAuth(request, reply);
+  if (!reply.sent && request.authUser?.role !== "owner") await reply.code(403).send({ error: "Only the owner can do this" });
 }
 
 /** Owner, admin, or a staff member with at least this level on the tunnel named in the path. */

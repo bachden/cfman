@@ -7,17 +7,16 @@ import { requireAdminSession } from "../lib/auth.js";
 import { pool, withTransaction } from "../lib/database.js";
 import { ACCESS_LEVELS, replaceTunnelAccess } from "../lib/staff-access.js";
 import { pendingRemoteAccess, remoteAccessChanged } from "../lib/remote-access.js";
-import { ownFolder, saveStaffPermissions } from "../lib/staff-permissions.js";
+import { clearStaffGrants, ownFolder, saveStaffPermissions } from "../lib/staff-permissions.js";
 import { normalizeStoragePath } from "../lib/storage/paths.js";
+import { usernameSchema } from "../lib/usernames.js";
 import { removeTwoFactor } from "../lib/two-factor.js";
 import type { AuthUser, UserRole } from "../types.js";
 
-const username = z.string().trim().min(2).max(80)
-  .regex(/^[A-Za-z0-9][A-Za-z0-9._@-]*$/, "Use letters, numbers, dots, hyphens, underscores, or @");
 const newPassword = z.string().min(10).max(200);
 const assignableRole = z.enum(["admin", "staff"]);
 const email = z.string().trim().toLowerCase().email().max(254);
-const createSchema = z.object({ username, password: newPassword, role: assignableRole, email: email.optional() })
+const createSchema = z.object({ username: usernameSchema, password: newPassword, role: assignableRole, email: email.optional() })
   .refine((body) => !body.email || body.role === "staff", "An email is only used for staff");
 const accessSchema = z.object({
   tunnels: z.array(z.object({ tunnelId: z.string().uuid().toLowerCase(), level: z.enum(ACCESS_LEVELS) })).max(5_000)
@@ -40,14 +39,14 @@ class UserError extends Error {
   }
 }
 
-type TargetUser = { id: string; username: string; role: UserRole };
+type TargetUser = { id: string; username: string; role: UserRole; sso: boolean };
 
 // Admins manage staff; only the owner manages admins; nobody manages the
 // owner. The actor is read again inside the transaction, because ownership may
 // have moved since the request was authenticated.
 async function lockManagedUser(client: PoolClient, actor: AuthUser, targetId: string): Promise<TargetUser> {
   const rows = await client.query(
-    "SELECT id, username, role FROM users WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE",
+    "SELECT id, username, role, sso_subject IS NOT NULL AS sso FROM users WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE",
     [[actor.id, targetId]]
   );
   const target = rows.rows.find((row) => row.id === targetId.toLowerCase()) as TargetUser | undefined;
@@ -65,14 +64,6 @@ async function lockStaff(client: PoolClient, actor: AuthUser, targetId: string):
   return target;
 }
 
-// Tunnels, permissions and email are there for staff only, and do not outlive
-// the role.
-async function clearStaffGrants(client: PoolClient, userId: string, actorId: string): Promise<void> {
-  await replaceTunnelAccess(client, userId, [], actorId);
-  await saveStaffPermissions(client, userId, { maintain: false, viewAutomation: false, folders: [] });
-  await client.query("UPDATE users SET email = null WHERE id = $1", [userId]);
-}
-
 async function assertEmailFree(client: PoolClient, address: string, userId: string | null): Promise<void> {
   const taken = (await client.query("SELECT username FROM users WHERE lower(email) = $1 AND id IS DISTINCT FROM $2", [address, userId])).rows[0];
   if (taken) throw new UserError(409, `${address} already belongs to ${taken.username}`);
@@ -83,7 +74,7 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
 
   app.get("/api/users", guard, async () => {
     const result = await pool.query(
-      `SELECT u.id, u.username, u.role, u.email, u.must_change_password AS "mustChangePassword", u.created_at AS "createdAt",
+      `SELECT u.id, u.username, u.role, u.email, u.must_change_password AS "mustChangePassword", u.sso_subject IS NOT NULL AS sso, u.created_at AS "createdAt",
               EXISTS (SELECT 1 FROM user_two_factor f WHERE f.user_id = u.id AND f.enabled_at IS NOT NULL) AS "twoFactorEnabled",
               (SELECT max(l.created_at) FROM audit_logs l WHERE l.actor_user_id = u.id AND l.action = 'auth.login') AS "lastLoginAt",
               COALESCE((SELECT jsonb_agg(jsonb_build_object('tunnelId', a.tunnel_id, 'level', a.level)) FROM staff_tunnel_access a WHERE a.user_id = u.id), '[]'::jsonb) AS "tunnels",
@@ -122,6 +113,7 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
     if (actor.role !== "owner") throw new UserError(403, "Only the owner can add or remove administrators");
     await withTransaction(async (client) => {
       const target = await lockManagedUser(client, actor, id);
+      if (target.sso) throw new UserError(409, `${target.username} signs in with Keycloak. Change their role there; it applies here the next time they sign in`);
       if (target.role === role) return;
       await client.query("UPDATE users SET role = $1, updated_at = now() WHERE id = $2", [role, id]);
       await clearStaffGrants(client, id, actor.id);
@@ -137,6 +129,7 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
     const passwordHash = await bcrypt.hash(password, 12);
     await withTransaction(async (client) => {
       const target = await lockManagedUser(client, request.authUser!, id);
+      if (target.sso) throw new UserError(409, `${target.username} signs in with Keycloak. Reset their password there`);
       await client.query("UPDATE users SET password_hash = $1, must_change_password = true, updated_at = now() WHERE id = $2", [passwordHash, id]);
       // Whoever knew the old password may also have made themselves a token.
       await client.query("DELETE FROM sessions WHERE user_id = $1", [id]);
@@ -181,8 +174,9 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       const owner = (await client.query("SELECT id, password_hash FROM users WHERE id = $1 AND role = 'owner' FOR UPDATE", [actor.id])).rows[0];
       if (!owner) throw new UserError(403, "Only the owner can transfer ownership");
       if (!(await bcrypt.compare(body.password, owner.password_hash as string))) throw new UserError(400, "The password is incorrect");
-      const target = (await client.query("SELECT id, username, role FROM users WHERE id = $1 FOR UPDATE", [body.userId])).rows[0] as TargetUser | undefined;
+      const target = (await client.query("SELECT id, username, role, sso_subject IS NOT NULL AS sso FROM users WHERE id = $1 FOR UPDATE", [body.userId])).rows[0] as TargetUser | undefined;
       if (!target) throw new UserError(404, "User not found");
+      if (target.sso) throw new UserError(409, `${target.username} signs in with Keycloak, and the owner has to be a user created in cfman`);
       // In this order: the database allows one owner at any moment.
       await client.query("UPDATE users SET role = 'admin', updated_at = now() WHERE id = $1", [actor.id]);
       await client.query("UPDATE users SET role = 'owner', updated_at = now() WHERE id = $1", [target.id]);

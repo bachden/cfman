@@ -16,6 +16,8 @@ export type User = {
   username: string;
   role: UserRole;
   mustChangePassword: boolean;
+  /** Comes from Keycloak, which then decides their role and has their password. */
+  sso: boolean;
   permissions: StaffPermissions;
 };
 
@@ -125,6 +127,19 @@ export type AppSettings = {
     enabled: boolean;
     endpoint: string;
   };
+};
+
+/** Only the owner can read or change these. */
+export type SsoSettings = {
+  enabled: boolean;
+  issuerUrl: string;
+  clientId: string;
+  hasClientSecret: boolean;
+  roleSource: "client" | "realm";
+  adminRole: string;
+  staffRole: string;
+  /** What has to be allowed for the client in Keycloak. */
+  redirectUri: string;
 };
 
 export type McpToken = {

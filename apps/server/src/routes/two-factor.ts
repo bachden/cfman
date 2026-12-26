@@ -16,7 +16,7 @@ const confirmationSchema = z.object({ password, code });
 
 async function passwordMatches(userId: string, value: string): Promise<boolean> {
   const result = await pool.query("SELECT password_hash FROM users WHERE id = $1", [userId]);
-  return Boolean(result.rows[0]) && bcrypt.compare(value, result.rows[0].password_hash);
+  return Boolean(result.rows[0]?.password_hash) && bcrypt.compare(value, result.rows[0].password_hash);
 }
 
 // A browser left signed in must not be enough to weaken the account, so each
@@ -46,6 +46,7 @@ export async function twoFactorRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/auth/two-factor/setup", limited, async (request, reply) => {
     const body = z.object({ password }).parse(request.body);
     const user = request.authUser!;
+    if (user.sso) return reply.code(409).send({ error: "You sign in with Keycloak. Set up two-factor authentication there" });
     if (!(await passwordMatches(user.id, body.password))) return reply.code(400).send({ error: "The password is incorrect" });
     const secret = await startTwoFactorSetup(user.id);
     if (!secret) return reply.code(409).send({ error: "Two-factor authentication is already on" });

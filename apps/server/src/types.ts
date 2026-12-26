@@ -7,6 +7,8 @@ export type AuthUser = {
   username: string;
   role: UserRole;
   mustChangePassword: boolean;
+  /** Comes from Keycloak, which then decides their role and has their password. */
+  sso: boolean;
   /** Who a staff member is to Cloudflare Access. */
   email: string | null;
   /** Null when the request came in with an MCP token. */

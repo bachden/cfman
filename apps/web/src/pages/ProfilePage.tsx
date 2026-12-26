@@ -149,9 +149,10 @@ export function ProfilePage({ onLogout, onPasswordChanged }: { onLogout: () => v
     <PageHeader title="My profile" eyebrow="Your account" />
     <section className="settings-section">
       <header><span><ShieldCheck size={19} /></span><div><h2>Your account</h2></div></header>
-      <dl className="account-profile"><div><dt>Username</dt><dd>{user.username}</dd></div><div><dt>Role</dt><dd>{ROLE_LABELS[user.role]}</dd></div><div><dt>Password status</dt><dd>{user.mustChangePassword ? <span className="warning-text">Change required</span> : "Current"}</dd></div></dl>
+      <dl className="account-profile"><div><dt>Username</dt><dd>{user.username}</dd></div><div><dt>Role</dt><dd>{ROLE_LABELS[user.role]}</dd></div><div><dt>{user.sso ? "Signs in with" : "Password status"}</dt><dd>{user.sso ? "Keycloak" : user.mustChangePassword ? <span className="warning-text">Change required</span> : "Current"}</dd></div></dl>
+      {user.sso && <p className="field-note">Your role, password, and two-factor authentication are managed in Keycloak. A new role applies the next time you sign in.</p>}
     </section>
-    <section className="settings-section">
+    {!user.sso && <section className="settings-section">
       <header><span><KeyRound size={19} /></span><div><h2>Password</h2></div></header>
       <div className="settings-form">
         {/* The key reopens the form when the reminder banner is clicked on this page. */}
@@ -163,8 +164,8 @@ export function ProfilePage({ onLogout, onPasswordChanged }: { onLogout: () => v
           </div>}
         </InlineEdit>
       </div>
-    </section>
-    <TwoFactorSection />
+    </section>}
+    {!user.sso && <TwoFactorSection />}
     <McpAccessSection />
     <section className="settings-section danger-section"><div><h2>Current session</h2><span>Signed in as {user.username}</span></div><button className="button button-danger" onClick={() => void logout()}><LogOut size={16} />Sign out</button></section>
   </div>;

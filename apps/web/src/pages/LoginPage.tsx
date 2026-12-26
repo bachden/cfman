@@ -1,8 +1,25 @@
 import { CloudCog, Eye, EyeOff, LockKeyhole, ShieldCheck, UserRound } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState, type FormEvent } from "react";
 import { ApiError, api } from "../api";
 import { FieldHelp } from "../components/FieldHelp";
 import type { User } from "../types";
+
+// Why the server sent the browser back here instead of signing it in.
+const SSO_ERRORS: Record<string, string> = {
+  cancelled: "The sign-in was cancelled in Keycloak.",
+  disabled: "Signing in with Keycloak is turned off.",
+  expired: "The Keycloak sign-in took too long or began at another address. Try again.",
+  no_role: "Your Keycloak account has no role that gives access here. Ask your Keycloak administrator for one.",
+  username_invalid: "Your Keycloak username cannot be used here. Ask an administrator.",
+  username_taken: "A user with your username already exists here and is not linked to your Keycloak account. Ask an administrator.",
+  unavailable: "Unable to sign in with Keycloak. Try again, or ask the owner to check the audit log and the SSO settings."
+};
+
+function ssoErrorFromUrl(): string {
+  const code = new URLSearchParams(window.location.search).get("sso_error");
+  return code ? SSO_ERRORS[code] ?? SSO_ERRORS.unavailable! : "";
+}
 
 export function LoginPage({ onLogin }: { onLogin: (user: User) => void }) {
   const [username, setUsername] = useState("root");
@@ -10,8 +27,14 @@ export function LoginPage({ onLogin }: { onLogin: (user: User) => void }) {
   const [codeStep, setCodeStep] = useState(false);
   const [code, setCode] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(ssoErrorFromUrl);
   const [submitting, setSubmitting] = useState(false);
+
+  const { data: sso } = useQuery({ queryKey: ["auth", "sso"], queryFn: () => api.get<{ enabled: boolean }>("/api/auth/sso") });
+  // So that a reload does not show the same error again.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).has("sso_error")) window.history.replaceState(null, "", window.location.pathname);
+  }, []);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -50,6 +73,7 @@ export function LoginPage({ onLogin }: { onLogin: (user: User) => void }) {
           </>}
           <button className="button button-primary login-submit" type="submit" disabled={submitting}>{submitting ? "Signing in..." : "Sign in"}</button>
           {codeStep && <button className="button button-secondary" type="button" disabled={submitting} onClick={() => { setCodeStep(false); setCode(""); setPassword(""); setError(""); }}>Back</button>}
+          {!codeStep && sso?.enabled && <a className="button button-secondary login-submit" href="/api/auth/sso/start">Sign in with Keycloak</a>}
         </form>
         <div className="login-foot">Authorized personnel only</div>
       </div>

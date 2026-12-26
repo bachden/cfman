@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { pool } from "./database.js";
 import type { UserRole } from "../types.js";
+import { SSO_USER_ALLOWED } from "./sso.js";
 import { createOpaqueToken, hashToken } from "./security.js";
 
 type QueryExecutor = Pick<Pool | PoolClient, "query">;
@@ -66,16 +67,19 @@ export async function authenticateMcpToken(token: string): Promise<{
   id: string;
   username: string;
   role: UserRole;
-  mustChangePassword: boolean; email: string | null;
+  mustChangePassword: boolean;
+  sso: boolean;
+  email: string | null;
   mcpTokenId: string;
 } | null> {
   const result = await pool.query(
-    `SELECT u.id, u.username, u.role, u.email, u.must_change_password AS "mustChangePassword", t.id AS "mcpTokenId"
+    `SELECT u.id, u.username, u.role, u.email, u.must_change_password AS "mustChangePassword", u.sso_subject IS NOT NULL AS sso, t.id AS "mcpTokenId"
        FROM mcp_tokens t
        JOIN users u ON u.id = t.user_id
        JOIN mcp_access m ON m.singleton = true AND m.enabled = true
       WHERE t.token_hash = $1
-        AND (t.expires_at IS NULL OR t.expires_at > now())`,
+        AND (t.expires_at IS NULL OR t.expires_at > now())
+        AND ${SSO_USER_ALLOWED}`,
     [hashToken(token)]
   );
   if (!result.rowCount) return null;

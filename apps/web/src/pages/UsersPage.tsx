@@ -74,9 +74,9 @@ export function UsersPage() {
         {isLoading || error
           ? <tr><td colSpan={7}><div className="quiet-empty">{error instanceof Error ? error.message : "Loading users..."}</div></td></tr>
           : data?.users.map((user) => <tr key={user.id}>
-            <td><div className="primary-cell"><strong>{user.username}{user.id === me.id ? " (you)" : ""}</strong>{user.email && <span>{user.email}</span>}{user.mustChangePassword && <span>Has not changed the initial password</span>}</div></td>
+            <td><div className="primary-cell"><strong>{user.username}{user.id === me.id ? " (you)" : ""}</strong>{user.sso && <span>Signs in with Keycloak</span>}{user.email && <span>{user.email}</span>}{user.mustChangePassword && <span>Has not changed the initial password</span>}</div></td>
             <td><span className="scope-badge">{ROLE_LABELS[user.role]}</span></td>
-            <td>{user.twoFactorEnabled ? "On" : "Off"}</td>
+            <td>{user.sso ? "In Keycloak" : user.twoFactorEnabled ? "On" : "Off"}</td>
             <td>{tunnelCount(user)}</td>
             <td>{user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString() : "Never"}</td>
             <td>{new Date(user.createdAt).toLocaleString()}</td>
@@ -84,10 +84,10 @@ export function UsersPage() {
               {user.role === "staff" && <button className="icon-button" type="button" title="Choose tunnels" aria-label={`Choose tunnels of ${user.username}`} onClick={() => setDialog({ kind: "access", user })}><SlidersHorizontal size={15} /></button>}
               {user.role === "staff" && <button className="icon-button" type="button" title="Permissions" aria-label={`Permissions of ${user.username}`} onClick={() => setDialog({ kind: "permissions", user })}><ShieldCheck size={15} /></button>}
               {user.role === "staff" && <button className="icon-button" type="button" title="Email for remote access" aria-label={`Email of ${user.username}`} onClick={() => setDialog({ kind: "email", user })}><Mail size={15} /></button>}
-              {manageable(user) && <button className="icon-button" type="button" title="Reset password" aria-label={`Reset password of ${user.username}`} onClick={() => setDialog({ kind: "password", user })}><KeyRound size={15} /></button>}
+              {manageable(user) && !user.sso && <button className="icon-button" type="button" title="Reset password" aria-label={`Reset password of ${user.username}`} onClick={() => setDialog({ kind: "password", user })}><KeyRound size={15} /></button>}
               {manageable(user) && user.twoFactorEnabled && <button className="icon-button" type="button" title="Reset two-factor authentication" aria-label={`Reset two-factor authentication of ${user.username}`} onClick={() => setDialog({ kind: "two-factor", user })}><Smartphone size={15} /></button>}
-              {me.isOwner && user.role !== "owner" && <button className="icon-button" type="button" title={user.role === "admin" ? "Make staff" : "Make admin"} aria-label={`${user.role === "admin" ? "Make staff" : "Make admin"}: ${user.username}`} onClick={() => setDialog({ kind: "role", user })}><UserCog size={15} /></button>}
-              {me.isOwner && user.role !== "owner" && <button className="icon-button" type="button" title="Transfer ownership" aria-label={`Transfer ownership to ${user.username}`} onClick={() => setDialog({ kind: "transfer", user })}><ArrowRightLeft size={15} /></button>}
+              {me.isOwner && user.role !== "owner" && <button className="icon-button" type="button" title={user.sso ? "Change role" : user.role === "admin" ? "Make staff" : "Make admin"} aria-label={`${user.sso ? "Change role" : user.role === "admin" ? "Make staff" : "Make admin"}: ${user.username}`} onClick={() => setDialog({ kind: "role", user })}><UserCog size={15} /></button>}
+              {me.isOwner && user.role !== "owner" && !user.sso && <button className="icon-button" type="button" title="Transfer ownership" aria-label={`Transfer ownership to ${user.username}`} onClick={() => setDialog({ kind: "transfer", user })}><ArrowRightLeft size={15} /></button>}
               {manageable(user) && <button className="icon-button" type="button" title="Delete user" aria-label={`Delete ${user.username}`} onClick={() => setDialog({ kind: "delete", user })}><Trash2 size={15} /></button>}
             </div></td>
           </tr>)}
@@ -145,7 +145,14 @@ export function UsersPage() {
       </div>
     </Modal>
 
-    <Modal open={dialog?.kind === "role"} title={`${target?.role === "admin" ? "Make staff" : "Make admin"} · ${target?.username ?? ""}`} onClose={close}>
+    <Modal open={dialog?.kind === "role" && target?.sso === true} title={`Change role · ${target?.username ?? ""}`} onClose={close}>
+      <div className="form-stack">
+        <p className="field-note">{target?.username} signs in with Keycloak, so their role can only be changed there. Give them the other role in Keycloak; it applies here the next time they sign in.</p>
+        <div className="form-actions"><button className="button button-primary" type="button" onClick={close}>Close</button></div>
+      </div>
+    </Modal>
+
+    <Modal open={dialog?.kind === "role" && !target?.sso} title={`${target?.role === "admin" ? "Make staff" : "Make admin"} · ${target?.username ?? ""}`} onClose={close}>
       <div className="form-stack">
         <p className="field-note">{target?.role === "admin"
           ? `${target.username} can read Files and write in a folder of their own, and reaches no tunnel until you choose some for them.`
@@ -171,7 +178,7 @@ export function UsersPage() {
 
     <Modal open={dialog?.kind === "delete"} title={`Delete ${target?.username ?? ""}`} onClose={close}>
       <div className="form-stack">
-        <p className="field-note">They are signed out and their MCP tokens stop working immediately. What they did stays in the audit log under their name. This cannot be undone.</p>
+        <p className="field-note">They are signed out and their MCP tokens stop working immediately. What they did stays in the audit log under their name. This cannot be undone.{target?.sso && " If they still have a role in Keycloak, they are added again, without their tunnels and permissions, the next time they sign in. Take the role away there first."}</p>
         <div className="form-actions">{cancel}<button className="button button-danger" type="button" disabled={action.isPending} onClick={() => action.mutate({ run: () => api.delete(`/api/users/${target!.id}`), done: `Deleted ${target!.username}` })}>{action.isPending ? "Deleting..." : "Delete user"}</button></div>
       </div>
     </Modal>

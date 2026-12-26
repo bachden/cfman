@@ -1,16 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BellRing, Braces, Cloud, FolderOpen, Globe2, HardDrive, Plus, ServerCog, Sparkles, Trash2 } from "lucide-react";
+import { BellRing, Braces, Cloud, FolderOpen, Globe2, HardDrive, KeyRound, Plus, ServerCog, Sparkles, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { ApiError, api } from "../api";
 import { CopyButton } from "../components/CopyButton";
+import { useCurrentUser } from "../components/CurrentUser";
 import { FieldHelp } from "../components/FieldHelp";
 import { InlineEdit, InlineField } from "../components/InlineEdit";
 import { PageHeader } from "../components/PageHeader";
 import { BRAND_ICON_COMPONENTS, BRAND_ICON_OPTIONS } from "../components/brand-icons";
 import { SecretToggle } from "../components/ExecutionVariablesEditor";
-import type { AppSettings, Branding, FileStorageInfo, NotificationChannel, VariableSet } from "../types";
+import type { AppSettings, Branding, FileStorageInfo, NotificationChannel, SsoSettings, VariableSet } from "../types";
 
 // Mirrors MIN_UPLOAD_MB / MAX_UPLOAD_MB on the server so the input bounds the
 // value before a request that would only be rejected.
@@ -25,31 +26,36 @@ const TABS = [
   { id: "files", label: "File storage" },
   { id: "variables", label: "Global environment variables" },
   { id: "approvals", label: "Script approval" },
-  { id: "mcp", label: "MCP server" }
+  { id: "mcp", label: "MCP server" },
+  // Decides who gets in as an administrator, which is up to the owner.
+  { id: "sso", label: "SSO", ownerOnly: true }
 ] as const;
 
 const fetchSettings = () => api.get<SettingsResponse>("/api/settings");
 
 export function SettingsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const tab = TABS.find((item) => item.id === searchParams.get("tab"))?.id ?? TABS[0].id;
+  const { isOwner } = useCurrentUser();
+  const tabs = TABS.filter((item) => isOwner || !("ownerOnly" in item));
+  const tab = tabs.find((item) => item.id === searchParams.get("tab"))?.id ?? TABS[0].id;
   const { data, error } = useQuery({ queryKey: ["settings"], queryFn: fetchSettings });
   const settings = data?.settings;
 
   return <div className="page settings-page">
     <PageHeader title="Settings" eyebrow="System" />
     <div className="page-tabs settings-tabs" role="tablist" aria-label="Settings sections">
-      {TABS.map(({ id, label }) => <button key={id} type="button" role="tab" id={`settings-tab-${id}`} aria-selected={tab === id} aria-controls={`settings-panel-${id}`} className={tab === id ? "active" : undefined} onClick={() => setSearchParams(id === TABS[0].id ? {} : { tab: id }, { replace: true })}>{label}</button>)}
+      {tabs.map(({ id, label }) => <button key={id} type="button" role="tab" id={`settings-tab-${id}`} aria-selected={tab === id} aria-controls={`settings-panel-${id}`} className={tab === id ? "active" : undefined} onClick={() => setSearchParams(id === TABS[0].id ? {} : { tab: id }, { replace: true })}>{label}</button>)}
     </div>
     {!settings && (error ? <div className="form-error">{error.message}</div> : <div className="quiet-empty">Loading settings...</div>)}
     {/* Every panel stays mounted, so switching tabs keeps an edit in progress. */}
-    {settings && TABS.map(({ id }) => <section key={id} className="settings-section" role="tabpanel" id={`settings-panel-${id}`} aria-labelledby={`settings-tab-${id}`} hidden={tab !== id}>
+    {settings && tabs.map(({ id }) => <section key={id} className="settings-section" role="tabpanel" id={`settings-panel-${id}`} aria-labelledby={`settings-tab-${id}`} hidden={tab !== id}>
       {id === "access" && <PublicAccessPanel settings={settings} />}
       {id === "branding" && <BrandingPanel branding={settings.branding} />}
       {id === "files" && <FileStoragePanel fileStorage={settings.fileStorage} />}
       {id === "variables" && <VariablesPanel variables={settings.executionVariables} secrets={settings.secretVariables} />}
       {id === "approvals" && <ApprovalsPanel channelId={settings.reviewChannelId} />}
       {id === "mcp" && <McpServerPanel mcp={settings.mcp} />}
+      {id === "sso" && <SsoPanel />}
     </section>)}
   </div>;
 }
@@ -206,6 +212,66 @@ function McpServerPanel({ mcp }: { mcp: AppSettings["mcp"] }) {
       <InlineField label="Endpoint"><div className="mcp-endpoint"><code>{mcp.endpoint}</code><CopyButton value={mcp.endpoint} /></div></InlineField>
       <p className="field-note">Users create their own tokens in <Link to="/profile">My profile</Link>, and a token can do what its user can. Disabling the server rejects every MCP request and revokes outstanding upload URLs; tokens are kept.</p>
     </div>
+  </>;
+}
+
+function SsoPanel() {
+  const queryClient = useQueryClient();
+  const { data, error } = useQuery({ queryKey: ["settings", "sso"], queryFn: () => api.get<{ settings: SsoSettings }>("/api/settings/sso") });
+  const save = useMutation({
+    scope: { id: "settings-sso" },
+    mutationFn: (patch: Partial<SsoSettings> & { clientSecret?: string }) => api.patch<{ settings: SsoSettings }>("/api/settings/sso", patch),
+    onSuccess: (result, patch) => {
+      queryClient.setQueryData(["settings", "sso"], result);
+      void queryClient.invalidateQueries({ queryKey: ["auth", "sso"] });
+      toast.success(patch.enabled === undefined ? "SSO settings updated" : patch.enabled ? "SSO enabled" : "SSO disabled");
+    }
+  });
+  const sso = data?.settings;
+  return <>
+    <header className="mcp-server-header">
+      <span><KeyRound size={19} /></span>
+      <div className="settings-heading-copy"><h2>Keycloak SSO</h2><small>Lets people sign in with Keycloak, which decides whether they are an admin or staff here. The owner is always a user created in cfman and keeps signing in with a password.</small></div>
+      {sso && <label className="switch-control">
+        <input type="checkbox" checked={sso.enabled} disabled={save.isPending} onChange={(event) => save.mutate({ enabled: event.target.checked }, { onError: (failure) => toast.error(failure.message) })} />
+        <span aria-hidden="true" />
+        <strong>{sso.enabled ? "Enabled" : "Disabled"}</strong>
+      </label>}
+    </header>
+    {!sso ? <div className="quiet-empty">{error ? error.message : "Loading..."}</div> : <div className="settings-form">
+      <InlineField label="Valid redirect URI" help={<FieldHelp text="Add this to the client in Keycloak. It follows the public base URL, and people have to open CFMan at that address to sign in." />}><div className="mcp-endpoint"><code>{sso.redirectUri}</code><CopyButton value={sso.redirectUri} /></div></InlineField>
+      <InlineField label="Realm URL" help={<FieldHelp text="The address of the Keycloak realm. Every other endpoint is read from it. Use HTTPS: whoever can alter this traffic can sign in as an administrator." />}>
+        <InlineEdit label="realm URL" value={sso.issuerUrl} display={sso.issuerUrl || "Not set"} onSave={(issuerUrl) => save.mutateAsync({ issuerUrl })}>
+          {(draft, setDraft) => <input type="url" aria-label="Realm URL" value={draft} maxLength={500} onChange={(event) => setDraft(event.target.value)} placeholder="https://keycloak.example.com/realms/company" />}
+        </InlineEdit>
+      </InlineField>
+      <InlineField label="Client ID" help={<FieldHelp text="An OpenID Connect client in that realm, with client authentication and the standard flow turned on." />}>
+        <InlineEdit label="client ID" value={sso.clientId} display={sso.clientId || "Not set"} onSave={(clientId) => save.mutateAsync({ clientId })}>
+          {(draft, setDraft) => <input aria-label="Client ID" value={draft} maxLength={255} autoComplete="off" onChange={(event) => setDraft(event.target.value)} placeholder="cfman" />}
+        </InlineEdit>
+      </InlineField>
+      <InlineField label="Client secret" help={<FieldHelp text="From the Credentials tab of the client. Stored encrypted and never shown again; enter a new one to replace it." />}>
+        <InlineEdit label="client secret" value="" display={sso.hasClientSecret ? "••••••••••" : "Not set"} onSave={(clientSecret) => save.mutateAsync({ clientSecret })}>
+          {(draft, setDraft) => <input type="password" aria-label="Client secret" value={draft} maxLength={1000} autoComplete="new-password" onChange={(event) => setDraft(event.target.value)} />}
+        </InlineEdit>
+      </InlineField>
+      <InlineField label="Read roles from" help={<FieldHelp text="Client roles belong to this client alone. Realm roles are shared by every application in the realm, so an admin role there may have been given for something else." />}>
+        <InlineEdit label="where roles are read from" value={sso.roleSource} display={sso.roleSource === "client" ? "Client roles" : "Realm roles"} onSave={(roleSource) => save.mutateAsync({ roleSource })}>
+          {(draft, setDraft) => <select aria-label="Read roles from" value={draft} onChange={(event) => setDraft(event.target.value as SsoSettings["roleSource"])}><option value="client">Client roles</option><option value="realm">Realm roles</option></select>}
+        </InlineEdit>
+      </InlineField>
+      <InlineField label="Keycloak role for Admin" help={<FieldHelp text="Whoever has this role signs in as an admin. It wins over the staff role." />}>
+        <InlineEdit label="Keycloak role for Admin" value={sso.adminRole} display={sso.adminRole} onSave={(adminRole) => save.mutateAsync({ adminRole })}>
+          {(draft, setDraft) => <input aria-label="Keycloak role for Admin" value={draft} maxLength={255} onChange={(event) => setDraft(event.target.value)} required />}
+        </InlineEdit>
+      </InlineField>
+      <InlineField label="Keycloak role for Staff" help={<FieldHelp text="Whoever has this role signs in as staff, and reaches no tunnel until some are chosen for them under Users." />}>
+        <InlineEdit label="Keycloak role for Staff" value={sso.staffRole} display={sso.staffRole} onSave={(staffRole) => save.mutateAsync({ staffRole })}>
+          {(draft, setDraft) => <input aria-label="Keycloak role for Staff" value={draft} maxLength={255} onChange={(event) => setDraft(event.target.value)} required />}
+        </InlineEdit>
+      </InlineField>
+      <p className="field-note">Someone with neither role cannot sign in. Roles are read at each sign-in, so a change in Keycloak does not end a session that is open. Disabling SSO locks out everyone who came from Keycloak, their MCP tokens included, until it is enabled again.</p>
+    </div>}
   </>;
 }
 

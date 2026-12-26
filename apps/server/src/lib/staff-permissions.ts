@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { AuthUser } from "../types.js";
 import { pool } from "./database.js";
-import { isStaff } from "./staff-access.js";
+import { isStaff, replaceTunnelAccess } from "./staff-access.js";
 import { isPathWithin, requireStoragePath, storageSlug } from "./storage/paths.js";
 import { StorageError } from "./storage/types.js";
 
@@ -53,4 +53,12 @@ export async function saveStaffPermissions(client: PoolClient, userId: string, p
     "UPDATE users SET may_maintain = $1, may_view_automation = $2, file_folders = $3, updated_at = now() WHERE id = $4",
     [permissions.maintain, permissions.viewAutomation, permissions.folders, userId]
   );
+}
+
+// Tunnels, permissions and email are there for staff only, and do not outlive
+// the role.
+export async function clearStaffGrants(client: PoolClient, userId: string, actorId: string): Promise<void> {
+  await replaceTunnelAccess(client, userId, [], actorId);
+  await saveStaffPermissions(client, userId, { maintain: false, viewAutomation: false, folders: [] });
+  await client.query("UPDATE users SET email = null WHERE id = $1", [userId]);
 }
