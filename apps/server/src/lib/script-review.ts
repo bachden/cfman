@@ -1,7 +1,9 @@
 import type { PoolClient } from "pg";
 import type { AuthUser } from "../types.js";
 import { writeAudit } from "./audit.js";
+import { getPublicBaseUrl, getReviewChannelId } from "./app-settings.js";
 import { withTransaction } from "./database.js";
+import { escapeForChannel, getChannelById, sendChannelMessage } from "./notifications.js";
 import { isStaff } from "./staff-access.js";
 
 export type ScriptDetails = {
@@ -31,6 +33,21 @@ export function initialReview(user: AuthUser): { status: "approved" | "pending";
   return isStaff(user)
     ? { status: "pending", reviewedBy: null, reviewedAt: null }
     : { status: "approved", reviewedBy: user.id, reviewedAt: new Date() };
+}
+
+// Never fails the change itself: a message that could not be sent is in the
+// channel's log, and the request waits on the Scripts page either way.
+export async function announceReview(user: AuthUser, request: string, scriptName: string): Promise<void> {
+  if (!isStaff(user)) return;
+  try {
+    const channelId = await getReviewChannelId();
+    const channel = channelId ? await getChannelById(channelId) : null;
+    if (!channel?.enabled) return;
+    const text = `${user.username} asks to ${request} "${scriptName}". Waiting for approval: ${await getPublicBaseUrl()}/scripts`;
+    await sendChannelMessage({ channel, body: escapeForChannel(channel, text), requestedBy: user.id, requestedVia: user.sessionId === null ? "mcp" : "web" });
+  } catch {
+    // Recorded by sendChannelMessage.
+  }
 }
 
 type LockedScript = ScriptDetails & { id: string; platform: "windows" | "unix"; createdBy: string | null; archivedAt: Date | null; inUse: boolean };
@@ -79,14 +96,14 @@ async function applyArchive(client: PoolClient, script: LockedScript, user: Auth
   await writeAudit({ actorUserId: user.id, action: "script.archived", entityType: "script", entityId: script.id, details: { name: script.name } }, client);
 }
 
-async function openRequest(client: PoolClient, script: LockedScript, user: AuthUser, kind: "update" | "archive", changes: Partial<ScriptDetails>): Promise<string> {
+async function openRequest(client: PoolClient, script: LockedScript, user: AuthUser, kind: "update" | "archive", changes: Partial<ScriptDetails>): Promise<{ requestId: string; isNew: boolean }> {
   const pending = await client.query(
     "SELECT id, requested_by FROM managed_script_requests WHERE script_id = $1 AND kind = $2 AND status = 'pending'",
     [script.id, kind]
   );
   if (pending.rowCount) {
     if (pending.rows[0].requested_by !== user.id) throw new ScriptReviewError(409, "Another user's request on this script is still waiting for an administrator");
-    if (kind === "archive") return pending.rows[0].id;
+    if (kind === "archive") return { requestId: pending.rows[0].id, isNew: false };
     // A new row rather than an edit: an administrator looking at the old one
     // must not approve something they have not seen.
     await client.query("UPDATE managed_script_requests SET status = 'replaced' WHERE id = $1", [pending.rows[0].id]);
@@ -96,35 +113,45 @@ async function openRequest(client: PoolClient, script: LockedScript, user: AuthU
     [script.id, kind, changes, user.id]
   );
   await writeAudit({ actorUserId: user.id, action: `script.${kind}_requested`, entityType: "script", entityId: script.id, details: { name: script.name, ...(kind === "update" ? { changes } : {}) } }, client);
-  return inserted.rows[0].id;
+  return { requestId: inserted.rows[0].id, isNew: true };
 }
 
 export async function updateScriptDetails(user: AuthUser, id: string, body: { [Key in keyof ScriptDetails]?: ScriptDetails[Key] | undefined }, validate: (platform: "windows" | "unix", language: ScriptDetails["language"]) => string | null) {
-  return withTransaction(async (client) => {
+  let announced = "";
+  const result = await withTransaction(async (client) => {
     const script = await lockActiveScript(client, id);
     const languageError = validate(script.platform, body.language ?? script.language);
     if (languageError) throw new ScriptReviewError(400, languageError);
     const changes = Object.fromEntries(Object.entries(body).filter(([key, value]) => value !== undefined && value !== script[key as keyof ScriptDetails])) as Partial<ScriptDetails>;
     if (!Object.keys(changes).length) return { success: true, pendingReview: false };
     if (!mayChangeDirectly(user, script)) {
-      return { success: true, pendingReview: true, requestId: await openRequest(client, script, user, "update", changes) };
+      const { requestId } = await openRequest(client, script, user, "update", changes);
+      announced = script.name;
+      return { success: true, pendingReview: true, requestId };
     }
     await applyDetails(client, id, changes);
     await writeAudit({ actorUserId: user.id, action: "script.updated", entityType: "script", entityId: id, details: changes }, client);
     return { success: true, pendingReview: false };
   });
+  if (announced) void announceReview(user, "change the details of", announced);
+  return result;
 }
 
 export async function archiveScript(user: AuthUser, id: string) {
-  return withTransaction(async (client) => {
+  let announced = "";
+  const outcome = await withTransaction(async (client) => {
     const script = await lockActiveScript(client, id);
     const result = { success: true, scriptId: id, scriptName: script.name };
     if (!mayChangeDirectly(user, script)) {
-      return { ...result, archived: false, pendingReview: true, requestId: await openRequest(client, script, user, "archive", {}) };
+      const { requestId, isNew } = await openRequest(client, script, user, "archive", {});
+      if (isNew) announced = script.name;
+      return { ...result, archived: false, pendingReview: true, requestId };
     }
     await applyArchive(client, script, user);
     return { ...result, archived: true, pendingReview: false };
   });
+  if (announced) void announceReview(user, "archive", announced);
+  return outcome;
 }
 
 export async function restoreScript(user: AuthUser, id: string) {
@@ -180,5 +207,31 @@ export async function reviewRequest(user: AuthUser, scriptId: string, requestId:
       else await applyDetails(client, scriptId, request.changes as Partial<ScriptDetails>);
     }
     return { success: true, status };
+  });
+}
+
+export async function withdrawVersion(user: AuthUser, scriptId: string, versionId: string) {
+  return withTransaction(async (client) => {
+    const script = await lockActiveScript(client, scriptId);
+    const version = (await client.query("SELECT version, review_status, created_by FROM managed_script_versions WHERE id = $1 AND script_id = $2", [versionId, scriptId])).rows[0];
+    if (!version) throw new ScriptReviewError(404, "Script version not found");
+    if (version.created_by !== user.id) throw new ScriptReviewError(403, "Only whoever added this version can withdraw it");
+    if (version.review_status !== "pending") throw new ScriptReviewError(409, `Version ${version.version} was already ${version.review_status}`);
+    await client.query("UPDATE managed_script_versions SET review_status = 'withdrawn' WHERE id = $1", [versionId]);
+    await writeAudit({ actorUserId: user.id, action: "script.version_withdrawn", entityType: "script", entityId: scriptId, details: { name: script.name, version: version.version } }, client);
+    return { success: true, status: "withdrawn" };
+  });
+}
+
+export async function withdrawRequest(user: AuthUser, scriptId: string, requestId: string) {
+  return withTransaction(async (client) => {
+    const script = await lockActiveScript(client, scriptId);
+    const request = (await client.query("SELECT kind, status, requested_by FROM managed_script_requests WHERE id = $1 AND script_id = $2", [requestId, scriptId])).rows[0];
+    if (!request) throw new ScriptReviewError(404, "Request not found");
+    if (request.requested_by !== user.id) throw new ScriptReviewError(403, "Only whoever made this request can withdraw it");
+    if (request.status !== "pending") throw new ScriptReviewError(409, `This request was already ${request.status}`);
+    await client.query("UPDATE managed_script_requests SET status = 'withdrawn' WHERE id = $1", [requestId]);
+    await writeAudit({ actorUserId: user.id, action: `script.${request.kind}_withdrawn`, entityType: "script", entityId: scriptId, details: { name: script.name } }, client);
+    return { success: true, status: "withdrawn" };
   });
 }

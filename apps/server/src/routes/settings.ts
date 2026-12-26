@@ -1,7 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { writeAudit } from "../lib/audit.js";
-import { BRAND_ICONS, MAX_UPLOAD_MB, MIN_UPLOAD_MB, getBranding, getPublicBaseUrlSetting, normalizePublicBaseUrl, setBranding, setMaxUploadMb, setPublicBaseUrl } from "../lib/app-settings.js";
+import { BRAND_ICONS, MAX_UPLOAD_MB, MIN_UPLOAD_MB, getBranding, getPublicBaseUrlSetting, normalizePublicBaseUrl, setBranding, setMaxUploadMb, setPublicBaseUrl, getReviewChannelId, setReviewChannelId } from "../lib/app-settings.js";
+import { getChannelById } from "../lib/notifications.js";
 import { requireAdmin, requireAdminSession, requireUser } from "../lib/auth.js";
 import { withTransaction } from "../lib/database.js";
 import { isMcpEnabled, setMcpEnabled } from "../lib/mcp-access.js";
@@ -33,7 +34,7 @@ const brandingSchema = z.object({
 });
 
 async function settingsResponse() {
-  const [publicSetting, mcpEnabled, executionVariables, secretVariables, branding, fileStorage] = await Promise.all([getPublicBaseUrlSetting(), isMcpEnabled(), getGlobalExecutionVariables(), getGlobalSecretVariables(), getBranding(), fileStorageSettings()]);
+  const [publicSetting, mcpEnabled, executionVariables, secretVariables, branding, fileStorage, reviewChannelId] = await Promise.all([getPublicBaseUrlSetting(), isMcpEnabled(), getGlobalExecutionVariables(), getGlobalSecretVariables(), getBranding(), fileStorageSettings(), getReviewChannelId()]);
   return {
     ...publicSetting,
     executionVariables,
@@ -42,6 +43,7 @@ async function settingsResponse() {
     // Only the kind of storage and whether it is usable: the base path,
     // bucket, endpoint, and credentials stay in the service environment.
     fileStorage,
+    reviewChannelId,
     mcp: {
       enabled: mcpEnabled,
       endpoint: `${publicSetting.publicBaseUrl}/mcp`
@@ -114,6 +116,16 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
       }, client);
     });
     return { fileStorage: await fileStorageSettings() };
+  });
+
+  app.put("/api/settings/review-channel", { preHandler: requireAdmin }, async (request) => {
+    const { channelId } = z.object({ channelId: z.string().uuid().nullable() }).parse(request.body);
+    if (channelId && !await getChannelById(channelId)) throw Object.assign(new Error("Channel not found"), { statusCode: 404 });
+    await withTransaction(async (client) => {
+      await setReviewChannelId(channelId, request.authUser!.id, client);
+      await writeAudit({ actorUserId: request.authUser!.id, action: "settings.review_channel_updated", entityType: "settings", entityId: "script_review_channel", details: { channelId }, ipAddress: request.ip }, client);
+    });
+    return { reviewChannelId: channelId };
   });
 
   app.put("/api/settings/branding", { preHandler: requireAdmin }, async (request) => {

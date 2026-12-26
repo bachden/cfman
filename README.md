@@ -177,6 +177,8 @@ The script library is shared by every user: everyone reads and runs what is in i
 - A version that staff add, a script they create, or an inline run they save is **pending**. Automation rules that look up a script and bulk runs use the newest approved version meanwhile. Its author can already run a pending version, on one tunnel at a time, where they have Full access.
 - When staff rename a script that is in use, change its other details, or archive it, that becomes a request and changes nothing until it is approved. A script of their own in which nothing was approved yet they change freely.
 - Owners and admins approve or reject on the **Scripts** page, in a browser: no MCP token can. A rejection needs a reason, which is shown on the script. What they change themselves is approved right away, also through MCP.
+- Whoever asked can withdraw a request until it is answered.
+- The menu shows how many requests wait. To hear about new ones in a chat, choose a notification channel under **Settings → Script approval**.
 
 Scripts are archived, not deleted. An archived script cannot run, not even from an automation rule; its versions and run history stay, its name becomes free, and an admin can restore it.
 

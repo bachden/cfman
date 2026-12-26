@@ -8,7 +8,7 @@ import { appendNameFilter, nameFilterFields, validateNameFilter } from "../lib/n
 import { assertNoSecretArguments, maskSecretArguments } from "../lib/secret-variables.js";
 import { argumentBindingsSchema, applyScriptArguments, describeArgumentValueSources, resolveArgumentValues, resolveAvailableVariablesForTunnels, scriptArgumentsSchema } from "../lib/execution-variables.js";
 import { allows, appendTunnelAccess, isStaff, tunnelAccessCondition, tunnelAccessLevels } from "../lib/staff-access.js";
-import { archiveScript, initialReview, latestApprovedVersionJoin, lockActiveScript, restoreScript, reviewRequest, reviewVersion, updateScriptDetails } from "../lib/script-review.js";
+import { announceReview, withdrawRequest, withdrawVersion, archiveScript, initialReview, latestApprovedVersionJoin, lockActiveScript, restoreScript, reviewRequest, reviewVersion, updateScriptDetails } from "../lib/script-review.js";
 import { latestEnrollmentJoin, onboardingStatusExpression } from "./tunnels.js";
 
 const platformSchema = z.enum(["windows", "unix"]);
@@ -207,6 +207,16 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     return reviewRequest(request.authUser!, id, requestId, reviewSchema.parse(request.body));
   });
 
+  app.post("/api/scripts/:id/versions/:versionId/withdraw", { preHandler: requireUser }, async (request) => {
+    const { id, versionId } = z.object({ id: z.string().uuid(), versionId: z.string().uuid() }).parse(request.params);
+    return withdrawVersion(request.authUser!, id, versionId);
+  });
+
+  app.post("/api/scripts/:id/requests/:requestId/withdraw", { preHandler: requireUser }, async (request) => {
+    const { id, requestId } = z.object({ id: z.string().uuid(), requestId: z.string().uuid() }).parse(request.params);
+    return withdrawRequest(request.authUser!, id, requestId);
+  });
+
   app.post("/api/scripts/:id/restore", { preHandler: requireAdmin }, async (request) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     return restoreScript(request.authUser!, id);
@@ -250,12 +260,12 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
       ),
       // The last answer to each kind stays visible, so whoever asked can read it.
       pool.query(
-        `SELECT DISTINCT ON (r.kind) r.id, r.kind, r.changes, r.status, r.created_at AS "createdAt", u.username AS "requestedBy",
+        `SELECT DISTINCT ON (r.kind) r.id, r.kind, r.changes, r.status, r.created_at AS "createdAt", u.username AS "requestedBy", r.requested_by AS "requestedById",
                 r.review_note AS "reviewNote", r.reviewed_at AS "reviewedAt", reviewer.username AS "reviewedBy"
            FROM managed_script_requests r
            LEFT JOIN users u ON u.id = r.requested_by
            LEFT JOIN users reviewer ON reviewer.id = r.reviewed_by
-          WHERE r.script_id = $1 AND r.status <> 'replaced'
+          WHERE r.script_id = $1 AND r.status NOT IN ('replaced', 'withdrawn')
           ORDER BY r.kind, r.created_at DESC`,
         [id]
       )
@@ -877,6 +887,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
       }, client);
       return { id: script.rows[0].id as string, versionId: version.rows[0].id as string };
     });
+    void announceReview(request.authUser!, "add the script", body.name);
     return reply.code(201).send({ id: created.id, versionId: created.versionId, reviewStatus: review.status });
   });
 
@@ -899,7 +910,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     const body = versionSchema.parse(request.body);
     const review = initialReview(request.authUser!);
     const version = await withTransaction(async (client) => {
-      await lockActiveScript(client, id);
+      const script = await lockActiveScript(client, id);
       const next = await client.query("SELECT COALESCE(MAX(version), 0) + 1 AS version FROM managed_script_versions WHERE script_id = $1", [id]);
       const inserted = await client.query(
         `INSERT INTO managed_script_versions(script_id, version, content, arguments, created_by, review_status, reviewed_by, reviewed_at)
@@ -909,8 +920,9 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
       );
       await client.query("UPDATE managed_scripts SET updated_at = now() WHERE id = $1", [id]);
       await writeAudit({ actorUserId: request.authUser!.id, action: "script.version_created", entityType: "script", entityId: id, details: { version: inserted.rows[0].version, reviewStatus: review.status } }, client);
-      return inserted.rows[0];
+      return { ...inserted.rows[0], scriptName: script.name };
     });
+    void announceReview(request.authUser!, `add version ${version.version} to`, version.scriptName);
     return reply.code(201).send({ versionId: version.id, version: version.version, reviewStatus: review.status });
   });
 }

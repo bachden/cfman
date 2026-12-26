@@ -599,6 +599,14 @@ function createMcpServer(app: FastifyInstance, token: string): McpServer {
   registerApiTool(server, app, token, "cfman_restore_script", "Bring an archived script back into the library. Refused while another script on the same platform has its name.", {
     scriptId: z.string().uuid()
   }, (args) => callApi(app, token, "POST", `/api/scripts/${args.scriptId}/restore`));
+  registerApiTool(server, app, token, "cfman_withdraw_script_change", "Take back a pending version, or a pending request to change a script's details or archive it, that you submitted yourself. Pass versionId or requestId.", {
+    scriptId: z.string().uuid(),
+    versionId: z.string().uuid().optional(),
+    requestId: z.string().uuid().optional()
+  }, (args) => {
+    if (Boolean(args.versionId) === Boolean(args.requestId)) throw new Error("Pass either versionId or requestId");
+    return callApi(app, token, "POST", `/api/scripts/${args.scriptId}/${args.versionId ? `versions/${args.versionId}` : `requests/${args.requestId}`}/withdraw`);
+  });
   registerApiTool(server, app, token, "cfman_create_script_version", "Append a new immutable version to a saved script, carrying the argument definitions that version declares. Added by staff, it is pending, and the last approved version stays in use until an administrator approves it. Omitting arguments creates a version with none, so pass the current list when only the content changes. Reference declared arguments in the script body as $NAME (a plain script variable), never $env:NAME - argument values are injected as script-scoped variables, not OS/process environment variables.", {
     scriptId: z.string().uuid(),
     content: z.string().min(1).describe(tunnelScriptFileStoreDescription),

@@ -17,6 +17,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
 import type { AppSettings } from "../types";
 import { ROLE_LABELS, useCurrentUser } from "./CurrentUser";
+import { useScriptReviews } from "./useScriptReviews";
 import { BRAND_ICON_COMPONENTS, brandFaviconHref } from "./brand-icons";
 
 // Staff see only the pages marked for them.
@@ -39,6 +40,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     queryKey: ["settings"],
     queryFn: () => api.get<{ settings: AppSettings }>("/api/settings")
   });
+  const { data: reviews } = useScriptReviews();
+  const waiting = reviews?.reviews.length ?? 0;
   const branding = data?.settings.branding;
   const BrandIconComponent = branding ? BRAND_ICON_COMPONENTS[branding.icon] : CloudCog;
   useEffect(() => {
@@ -65,6 +68,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <NavLink key={to} to={to} end={to === "/"} onClick={() => setMenuOpen(false)}>
               <Icon size={17} />
               <span>{label}</span>
+              {to === "/scripts" && waiting > 0 && <span className="nav-count" title={`${waiting} waiting for approval`}>{waiting}</span>}
             </NavLink>
           ))}
         </nav>

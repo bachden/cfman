@@ -6,6 +6,7 @@ type QueryExecutor = Pick<Pool | PoolClient, "query">;
 
 const PUBLIC_BASE_URL_KEY = "public_base_url";
 const BRANDING_KEY = "branding";
+const REVIEW_CHANNEL_KEY = "script_review_channel";
 const MAX_UPLOAD_MB_KEY = "file_storage_max_upload_mb";
 
 // Bounds the operator can choose between. The ceiling is the same one the
@@ -99,4 +100,23 @@ export async function setMaxUploadMb(value: number, userId: string, executor: Qu
     [MAX_UPLOAD_MB_KEY, String(value), userId]
   );
   return value;
+}
+
+// Where a change that waits for an administrator is announced. A channel that
+// was deleted since counts as none.
+export async function getReviewChannelId(executor: QueryExecutor = pool): Promise<string | null> {
+  const result = await executor.query(
+    "SELECT c.id FROM app_settings s JOIN notification_channels c ON c.id::text = s.value WHERE s.key = $1",
+    [REVIEW_CHANNEL_KEY]
+  );
+  return result.rows[0]?.id ?? null;
+}
+
+export async function setReviewChannelId(channelId: string | null, userId: string, executor: QueryExecutor = pool): Promise<void> {
+  await executor.query(
+    `INSERT INTO app_settings(key, value, updated_by, updated_at)
+     VALUES ($1, $2, $3, now())
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+    [REVIEW_CHANNEL_KEY, channelId ?? "", userId]
+  );
 }

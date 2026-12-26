@@ -102,6 +102,8 @@ export type AppSettings = {
   secretVariables: string[];
   branding: Branding;
   fileStorage: FileStorageInfo;
+  /** Where a change waiting for approval is announced. Admins only. */
+  reviewChannelId: string | null;
   mcp: {
     enabled: boolean;
     endpoint: string;
@@ -379,7 +381,7 @@ export type ManagedScriptSummary = {
   createdAt: string;
 };
 
-export type ReviewStatus = "pending" | "approved" | "rejected";
+export type ReviewStatus = "pending" | "approved" | "rejected" | "withdrawn";
 
 export type ScriptChangeRequest = {
   id: string;
@@ -388,6 +390,7 @@ export type ScriptChangeRequest = {
   status: ReviewStatus;
   createdAt: string;
   requestedBy: string | null;
+  requestedById: string | null;
   reviewNote: string;
   reviewedAt: string | null;
   reviewedBy: string | null;

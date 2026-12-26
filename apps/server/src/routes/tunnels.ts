@@ -9,7 +9,7 @@ import { CloudflareClient } from "../lib/cloudflare.js";
 import { cloudflaredVersionNumber } from "../lib/cloudflared-release.js";
 import { describeComponents } from "../lib/component-upgrades.js";
 import { pool, withTransaction } from "../lib/database.js";
-import { initialReview } from "../lib/script-review.js";
+import { announceReview, initialReview } from "../lib/script-review.js";
 import { ACCESS_LEVELS, allows, isStaff, appendTunnelAccess, limitTunnel, tunnelAccessLevel, tunnelAccessLevels, type AccessLevel } from "../lib/staff-access.js";
 import { appendNameFilter, nameFilterFields, validateNameFilter } from "../lib/name-filter.js";
 import { decryptSecret, encryptSecret } from "../lib/security.js";
@@ -1737,11 +1737,13 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
         versionId: version.rows[0].id as string,
         version: version.rows[0].version as number,
         reviewStatus: review.status,
+        scriptName: name as string,
         alreadySaved: false
       };
     });
     if (!saved) return reply.code(404).send({ error: "Command execution not found" });
     if ("error" in saved) return reply.code(409).send({ error: saved.error });
+    if (saved.scriptName) void announceReview(request.authUser!, "add the script", saved.scriptName);
     return reply.code(saved.alreadySaved ? 200 : 201).send(saved);
   });
 

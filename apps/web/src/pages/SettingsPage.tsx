@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Braces, Cloud, FolderOpen, Globe2, HardDrive, Plus, ServerCog, Sparkles, Trash2 } from "lucide-react";
+import { BellRing, Braces, Cloud, FolderOpen, Globe2, HardDrive, Plus, ServerCog, Sparkles, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
@@ -10,7 +10,7 @@ import { InlineEdit, InlineField } from "../components/InlineEdit";
 import { PageHeader } from "../components/PageHeader";
 import { BRAND_ICON_COMPONENTS, BRAND_ICON_OPTIONS } from "../components/brand-icons";
 import { SecretToggle } from "../components/ExecutionVariablesEditor";
-import type { AppSettings, Branding, FileStorageInfo, VariableSet } from "../types";
+import type { AppSettings, Branding, FileStorageInfo, NotificationChannel, VariableSet } from "../types";
 
 // Mirrors MIN_UPLOAD_MB / MAX_UPLOAD_MB on the server so the input bounds the
 // value before a request that would only be rejected.
@@ -24,6 +24,7 @@ const TABS = [
   { id: "branding", label: "Branding" },
   { id: "files", label: "File storage" },
   { id: "variables", label: "Global environment variables" },
+  { id: "approvals", label: "Script approval" },
   { id: "mcp", label: "MCP server" }
 ] as const;
 
@@ -47,6 +48,7 @@ export function SettingsPage() {
       {id === "branding" && <BrandingPanel branding={settings.branding} />}
       {id === "files" && <FileStoragePanel fileStorage={settings.fileStorage} />}
       {id === "variables" && <VariablesPanel variables={settings.executionVariables} secrets={settings.secretVariables} />}
+      {id === "approvals" && <ApprovalsPanel channelId={settings.reviewChannelId} />}
       {id === "mcp" && <McpServerPanel mcp={settings.mcp} />}
     </section>)}
   </div>;
@@ -147,6 +149,33 @@ function FileStoragePanel({ fileStorage }: { fileStorage: FileStorageInfo }) {
       <InlineField label="Maximum upload size per file" help={<FieldHelp text="Applies to every upload: the Files page, the API, and a script pushing a file from an enrolled machine. An upload past the limit is refused on its declared size before any of it is stored. Takes effect immediately; no restart." />}>
         <InlineEdit label="maximum upload size" value={String(maxUploadMb)} display={`${maxUploadMb} MB`} onSave={save.mutateAsync}>
           {(draft, setDraft) => <><input className="inline-edit-number" aria-label="Maximum upload size in MB" type="number" min={MIN_UPLOAD_MB} max={MAX_UPLOAD_MB} step={1} value={draft} onChange={(event) => setDraft(event.target.value)} required /><span className="inline-edit-unit">MB</span></>}
+        </InlineEdit>
+      </InlineField>
+    </div>
+  </>;
+}
+
+function ApprovalsPanel({ channelId }: { channelId: string | null }) {
+  const queryClient = useQueryClient();
+  const { data } = useQuery({ queryKey: ["notifications", "channels"], queryFn: () => api.get<{ channels: NotificationChannel[] }>("/api/notifications/channels") });
+  const channels = data?.channels ?? [];
+  const current = channels.find((channel) => channel.id === channelId);
+  const save = useMutation({
+    mutationFn: (next: string) => api.put("/api/settings/review-channel", { channelId: next || null }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["settings"] });
+      toast.success("Notification channel updated");
+    }
+  });
+  return <>
+    <header><span><BellRing size={19} /></span><div className="settings-heading-copy"><h2>Script approval</h2><small>What staff change in the script library waits for an administrator on the <Link to="/scripts">Scripts</Link> page. It can also be announced in a chat.</small></div></header>
+    <div className="settings-form">
+      <InlineField label="Announce requests in" help={<FieldHelp text="Channels are created on the Automation page. The message names the script and who asked, never the content of the script." />}>
+        <InlineEdit label="channel for approval requests" value={channelId ?? ""} display={current ? `${current.name}${current.enabled ? "" : " (disabled)"}` : "Nowhere"} onSave={save.mutateAsync}>
+          {(draft, setDraft) => <select aria-label="Channel for approval requests" value={draft} onChange={(event) => setDraft(event.target.value)}>
+            <option value="">Nowhere</option>
+            {channels.map((channel) => <option key={channel.id} value={channel.id}>{channel.name}{channel.enabled ? "" : " (disabled)"}</option>)}
+          </select>}
         </InlineEdit>
       </InlineField>
     </div>

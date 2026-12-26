@@ -50,6 +50,7 @@ code, pre, .mono, .mono-input { font-family: var(--code-font-family); }
 .sidebar nav a:hover { background: #202c25; color: white; }
 .sidebar nav a.active { color: white; background: #26362d; border-color: #35473c; }
 .sidebar nav a.active svg { color: #59c79f; }
+.nav-count { margin-left: auto; min-width: 20px; padding: 1px 6px; color: #3b2408; background: #f0b65c; border-radius: 20px; font-size: 10px; font-weight: 700; text-align: center; }
 .sidebar-user { margin: auto 10px 12px; border-top: 1px solid #2b372f; padding-top: 12px; }
 .sidebar-user a { display: flex; align-items: center; gap: 10px; padding: 7px 8px; color: white; border: 1px solid transparent; border-radius: 5px; }
 .sidebar-user a:hover { background: #202c25; }

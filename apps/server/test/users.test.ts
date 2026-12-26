@@ -401,6 +401,48 @@ test("what staff change in the script library waits for an administrator", async
   assert.equal((await read()).archivedAt, null);
 });
 
+test("a pending change is announced, and whoever asked can take it back", async (t) => {
+  const { encryptChannelSecrets } = await import("../src/lib/notifications.js");
+  const channel = (await pool.query(
+    "INSERT INTO notification_channels(key, name, type, config, secrets) VALUES ('ops', 'Ops', 'telegram', $1, $2) RETURNING id",
+    [{ chatId: "1", parseMode: "markdown", disableNotification: false }, encryptChannelSecrets({ botToken: "0000000000:test" })]
+  )).rows[0].id;
+  const sent: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: { body: string }) => {
+    sent.push(JSON.parse(init.body).text);
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }));
+  });
+  const settled = async (count: number) => {
+    for (let tries = 0; sent.length < count && tries < 100; tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(sent.length, count, sent.join("\n"));
+  };
+  assert.equal((await call("sam", "PUT", "/api/settings/review-channel", { channelId: channel })).statusCode, 403);
+  assert.equal((await call("root", "PUT", "/api/settings/review-channel", { channelId: channel })).statusCode, 200);
+  assert.equal((await call("root", "GET", "/api/settings")).json().settings.reviewChannelId, channel);
+
+  const { id } = (await call("root", "POST", "/api/scripts", { name: "Disk-check", platform: "unix", language: "bash", content: "df" })).json();
+  const version = (await call("sam", "POST", `/api/scripts/${id}/versions`, { content: "df -h" })).json().versionId;
+  await settled(1);
+  assert.match(sent[0]!, /^sam asks to add version 2 to "Disk\\-check"/);
+  const archive = (await call("sam", "DELETE", `/api/scripts/${id}`)).json().requestId;
+  await call("sam", "DELETE", `/api/scripts/${id}`);
+  const update = (await call("sam", "PATCH", `/api/scripts/${id}`, { description: "x" })).json().requestId;
+  await settled(3);
+
+  assert.equal((await call("root", "POST", `/api/scripts/${id}/versions/${version}/withdraw`)).statusCode, 403);
+  for (const path of [`versions/${version}`, `requests/${archive}`, `requests/${update}`]) {
+    assert.equal((await call("sam", "POST", `/api/scripts/${id}/${path}/withdraw`)).statusCode, 200, path);
+    assert.equal((await call("sam", "POST", `/api/scripts/${id}/${path}/withdraw`)).statusCode, 409, path);
+    assert.equal((await call("root", "POST", `/api/scripts/${id}/${path}/review`, { decision: "approve" })).statusCode, 409, path);
+  }
+  assert.ok(!(await call("root", "GET", "/api/scripts/reviews")).json().reviews.some((item: { scriptId: string }) => item.scriptId === id));
+  assert.deepEqual((await call("sam", "GET", `/api/scripts/${id}`)).json().script.requests, []);
+  assert.equal((await call("sam", "POST", `/api/scripts/${id}/versions`, { content: "df -i" })).json().version, 3);
+  await settled(4);
+  await call("root", "PUT", "/api/settings/review-channel", { channelId: null });
+  await pool.query("DELETE FROM managed_scripts WHERE id = $1", [id]);
+});
+
 test("the file store is open to staff like to anyone else", async () => {
   assert.equal((await call("sam", "POST", "/api/files/folders", { path: "team/reports" })).statusCode, 201);
   assert.equal((await call("root", "POST", "/api/files/data", { path: "team/reports/page.html", content: "<script></script>" })).statusCode, 201);

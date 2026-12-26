@@ -484,6 +484,14 @@ export function toChannelSummary(record: ChannelRecord): ChannelSummary {
   };
 }
 
+/** Text that is not markup, written so the channel shows it as it is. */
+export function escapeForChannel(channel: ChannelRecord, text: string): string {
+  const parseMode = channel.config.parseMode;
+  if (parseMode === "html") return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  if (parseMode === "markdown") return text.replace(/[_*[\]()~`>#+\-=|{}.!\\]/g, "\\$&");
+  return text;
+}
+
 export async function listChannels(): Promise<ChannelSummary[]> {
   const result = await pool.query(`SELECT ${channelColumns} FROM notification_channels ORDER BY key`);
   return result.rows.map((row) => toChannelSummary(row as ChannelRecord));
