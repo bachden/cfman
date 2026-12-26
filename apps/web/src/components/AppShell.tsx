@@ -24,7 +24,7 @@ const navigation = [
   { to: "/", label: "Overview", icon: Activity },
   { to: "/accounts", label: "Accounts", icon: CloudCog },
   { to: "/tunnels", label: "Tunnels", icon: TunnelIcon, staff: true },
-  { to: "/scripts", label: "Scripts", icon: Code2 },
+  { to: "/scripts", label: "Scripts", icon: Code2, staff: true },
   { to: "/automation", label: "Automation", icon: Workflow },
   { to: "/files", label: "Files", icon: FolderOpen, staff: true },
   { to: "/users", label: "Users", icon: Users },

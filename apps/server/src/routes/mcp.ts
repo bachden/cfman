@@ -193,7 +193,7 @@ function createMcpServer(app: FastifyInstance, token: string): McpServer {
   const server = new McpServer(
     { name: "cfman", version: "0.1.0" },
     {
-      instructions: "CFMan MCP exposes the same operations as the web UI, limited to what the user the bearer token belongs to may do: staff reach only the tunnels they were given and the file store, and any other tool answers that only an administrator can do it. Use read tools before mutating tools. Tunnel deletion still requires preflight checks and, when needed, the exact display name confirmation. MCP bearer tokens are credentials; never include them in logs or tool arguments.",
+      instructions: "CFMan MCP exposes the same operations as the web UI, limited to what the user the bearer token belongs to may do: staff reach only the tunnels they were given, the script library, and the file store, and any other tool answers that only an administrator can do it. Use read tools before mutating tools. Tunnel deletion still requires preflight checks and, when needed, the exact display name confirmation. MCP bearer tokens are credentials; never include them in logs or tool arguments.",
       capabilities: { logging: {} }
     }
   );

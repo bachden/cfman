@@ -79,7 +79,7 @@ export function UsersPage() {
         <label className="field"><span className="field-label">Username</span><input name="username" autoComplete="off" minLength={2} maxLength={80} required autoFocus /></label>
         <label className="field"><span className="field-label">Initial password</span><input name="password" type="text" autoComplete="off" minLength={10} maxLength={200} required /></label>
         <label className="field"><span className="field-label">Role</span><select name="role" defaultValue="staff"><option value="staff">Staff</option>{me.isOwner && <option value="admin">Admin</option>}</select></label>
-        <p className="field-note">Staff can use Files, but reach no tunnel until you choose some for them here.{me.isOwner ? " An admin can do everything except add or remove admins." : " Only the owner can add an admin."} Pass the password on yourself; they are asked to change it. At least 10 characters.</p>
+        <p className="field-note">Staff can use Files and manage every script, but reach no tunnel until you choose some for them here.{me.isOwner ? " An admin can do everything except add or remove admins." : " Only the owner can add an admin."} Pass the password on yourself; they are asked to change it. At least 10 characters.</p>
         <div className="form-actions">{cancel}<button className="button button-primary" type="submit" disabled={action.isPending}>{action.isPending ? "Adding..." : "Add user"}</button></div>
       </form>
     </Modal>

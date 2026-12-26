@@ -156,11 +156,13 @@ npm run dev
 | --- | --- |
 | Owner | Everything, including adding and removing admins. There is exactly one; `root` is created as the owner. |
 | Admin | Everything except adding, removing, or resetting admins and the owner. |
-| Staff | The tunnels an owner or admin gives them, and the file store. |
+| Staff | The tunnels an owner or admin gives them, the script library, and the file store. |
 
 Manage accounts under **Users**. Everyone changes their own password and signs out under **My profile**, opened from their name at the bottom of the sidebar. The owner can transfer ownership to any other user, and becomes an admin by doing so.
 
 On a tunnel they were given, staff can view it, run saved and inline scripts, transfer files, verify endpoints, and open browser RDP or SSH. They cannot add, delete, enroll, upgrade, or reconfigure tunnels. Browser RDP and SSH are also guarded by Cloudflare Access, so a staff member's email has to be among the account's operator emails.
+
+The script library is shared by every user: staff can create, edit, version, and delete any script, and save an inline run as one. Their bulk runs only target the tunnels they were given, and they only see runs on those tunnels. Automation rules stay with admins, but a rule that looks up a script's latest version also runs what staff changed in it, on any tunnel the rule targets. Deleting a script deletes its run history on every tunnel.
 
 The file store is open to every user: staff can browse, upload, rename, and delete anything in it. Only an admin can change the upload limit or send a stored file to a notification channel.
 

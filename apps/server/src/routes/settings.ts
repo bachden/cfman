@@ -5,7 +5,7 @@ import { BRAND_ICONS, MAX_UPLOAD_MB, MIN_UPLOAD_MB, getBranding, getPublicBaseUr
 import { requireAdmin, requireAdminSession, requireUser } from "../lib/auth.js";
 import { withTransaction } from "../lib/database.js";
 import { isMcpEnabled, setMcpEnabled } from "../lib/mcp-access.js";
-import { isStaff } from "../lib/staff-access.js";
+import { canReachAnyTunnel, isStaff } from "../lib/staff-access.js";
 import { fileStorageSettings } from "../lib/storage/index.js";
 import { executionVariablesSchema, getGlobalExecutionVariables } from "../lib/execution-variables.js";
 import { disableCloudflareManPublicHostnameWaf, ensureCloudflareManRemoteAgentRoutes } from "../lib/route-waf.js";
@@ -53,8 +53,11 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     const settings = await settingsResponse();
     if (!isStaff(request.authUser!)) return { settings };
     // Only what the web app needs to draw itself.
-    const { publicBaseUrl, configured, branding, fileStorage, mcp } = settings;
-    return { settings: { publicBaseUrl, configured, branding, fileStorage, mcp } };
+    const { publicBaseUrl, configured, branding, fileStorage, mcp, executionVariables } = settings;
+    // Global variables apply to every tunnel, so one tunnel is enough to read
+    // them; the bulk run form offers them as argument values.
+    const variables = await canReachAnyTunnel(request.authUser!) ? { executionVariables } : {};
+    return { settings: { publicBaseUrl, configured, branding, fileStorage, mcp, ...variables } };
   });
 
   app.put("/api/settings", { preHandler: requireAdmin }, async (request) => {

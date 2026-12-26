@@ -1658,7 +1658,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
     return { variables: body.variables };
   });
 
-  app.post("/api/tunnels/:tunnelId/commands/executions/:executionId/save-script", { preHandler: requireAdmin }, async (request, reply) => {
+  app.post("/api/tunnels/:tunnelId/commands/executions/:executionId/save-script", { preHandler: requireTunnelAccess }, async (request, reply) => {
     const { tunnelId, executionId } = z.object({
       tunnelId: z.string().uuid(),
       executionId: z.string().uuid()

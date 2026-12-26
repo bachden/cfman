@@ -122,14 +122,74 @@ test("staff cannot add, remove, enroll, or reconfigure even a tunnel they were g
     ["PUT", `/api/tunnels/${sharedTunnel}/execution-variables`],
     ["POST", `/api/tunnels/${sharedTunnel}/upgrades`],
     ["GET", "/api/users"], ["GET", "/api/accounts"], ["GET", "/api/audit"], ["GET", "/api/dashboard"],
-    ["GET", "/api/automation/rules"], ["POST", "/api/scripts"], ["PATCH", "/api/settings/mcp"], ["PUT", "/api/settings/file-storage"]
+    ["GET", "/api/automation/rules"], ["PATCH", "/api/settings/mcp"], ["PUT", "/api/settings/file-storage"]
   ];
   for (const [method, url] of denied) {
     const response = await call("sam", method, url, method === "GET" ? undefined : {});
     assert.equal(response.statusCode, 403, `${method} ${url}: ${response.body}`);
   }
   const settings = (await call("sam", "GET", "/api/settings")).json().settings;
-  assert.deepEqual(Object.keys(settings).sort(), ["branding", "configured", "fileStorage", "mcp", "publicBaseUrl"]);
+  assert.deepEqual(Object.keys(settings).sort(), ["branding", "configured", "executionVariables", "fileStorage", "mcp", "publicBaseUrl"]);
+});
+
+test("staff manage every script, but run and see it only on the tunnels they were given", async () => {
+  const definition = { name: "Uptime", platform: "unix", language: "bash", content: "uptime" };
+  const created = await call("root", "POST", "/api/scripts", definition);
+  assert.equal(created.statusCode, 201, created.body);
+  const { id, versionId } = created.json();
+  assert.equal((await call("sam", "PATCH", `/api/scripts/${id}`, { description: "by sam" })).statusCode, 200);
+  assert.equal((await call("sam", "POST", `/api/scripts/${id}/versions`, { content: "uptime -p" })).statusCode, 201);
+
+  // Nothing is enrolled, so every target is recorded as never run.
+  const bulk = (as: string, tunnelIds: string[]) => call(as, "POST", `/api/scripts/${id}/bulk-execute`, { scriptVersionId: versionId, name: `by ${as}`, tunnelIds });
+  assert.equal((await bulk("sam", [sharedTunnel, hiddenTunnel])).statusCode, 404);
+  assert.equal((await bulk("sam", [sharedTunnel])).statusCode, 202);
+  const mixed = await bulk("root", [sharedTunnel, hiddenTunnel]);
+  const hidden = await bulk("root", [hiddenTunnel]);
+  assert.equal(mixed.json().selectedCount, 2);
+  await pool.query(
+    `INSERT INTO tunnel_command_executions(tunnel_id, script_version_id, script, timeout_ms, script_type, script_name, status)
+     SELECT t.id, $1, 'uptime', 1000, 'managed', 'Uptime', 'succeeded' FROM tunnels t`,
+    [versionId]
+  );
+
+  type History = { history: Array<{ kind: string; run?: { name: string; selectedCount: number }; execution?: { tunnelId: string } }>; summary: { total: number }; pagination: { total: number } };
+  const history = async (as: string, search = "") => (await call(as, "GET", `/api/scripts/${id}/execution-history?search=${search}`)).json() as History;
+  const own = await history("sam");
+  assert.deepEqual(own.history.map((item) => item.run?.selectedCount ?? item.execution?.tunnelId), [sharedTunnel, 1, 1]);
+  assert.equal(own.summary.total, 3);
+  assert.equal(own.pagination.total, 3);
+  assert.equal((await history("sam", "secret-tenant")).pagination.total, 0, "a search must not reveal a hidden tunnel");
+  assert.equal((await history("root", "secret-tenant")).pagination.total, 3);
+  assert.equal((await history("root")).summary.total, 6);
+
+  const executions = (await call("sam", "GET", `/api/scripts/${id}/executions`)).json();
+  assert.deepEqual(executions.executions.map((item: { tunnelId: string }) => item.tunnelId), [sharedTunnel]);
+  const runs = async (as: string) => (await call(as, "GET", `/api/scripts/${id}/bulk-executions`)).json();
+  assert.deepEqual((await runs("sam")).runs.map((run: { selectedCount: number }) => run.selectedCount), [1, 1]);
+  assert.equal((await runs("sam")).pagination.total, 2);
+  assert.equal((await runs("root")).pagination.total, 3);
+  const detail = (await call("sam", "GET", `/api/scripts/${id}/bulk-executions/${mixed.json().bulkExecutionId}`)).json();
+  assert.deepEqual(detail.executions.map((item: { tunnelId: string }) => item.tunnelId), [sharedTunnel]);
+  assert.equal(detail.summary.total, 1);
+  assert.equal((await call("sam", "GET", `/api/scripts/${id}/bulk-executions/${hidden.json().bulkExecutionId}`)).statusCode, 404);
+  for (const [as, total] of [["sam", 3], ["root", 6]] as const) {
+    assert.equal((await call(as, "GET", `/api/scripts/${id}`)).json().script.executionStats.total, total);
+    assert.equal((await call(as, "GET", "/api/scripts?search=Uptime")).json().scripts[0].executionStats.total, total);
+  }
+
+  const inline = async (tunnelId: string) => (await pool.query(
+    `INSERT INTO tunnel_command_executions(tunnel_id, script, timeout_ms, script_type, script_name, script_platform, script_language, status)
+     VALUES ($1, 'id', 1000, 'inline', 'Who', 'unix', 'bash', 'succeeded') RETURNING id`,
+    [tunnelId]
+  )).rows[0].id as string;
+  const save = async (tunnelId: string) => call("sam", "POST", `/api/tunnels/${tunnelId}/commands/executions/${await inline(tunnelId)}/save-script`, {});
+  assert.equal((await save(sharedTunnel)).statusCode, 201);
+  assert.equal((await save(hiddenTunnel)).statusCode, 404);
+
+  assert.equal((await call("sam", "DELETE", `/api/scripts/${id}`)).statusCode, 200);
+  assert.equal((await call("sam", "POST", "/api/scripts", definition)).statusCode, 201);
+  assert.equal((await app.inject({ method: "GET", url: "/api/scripts", headers: { host } })).statusCode, 401);
 });
 
 test("the file store is open to staff like to anyone else", async () => {

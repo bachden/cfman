@@ -1,11 +1,12 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { writeAudit } from "../lib/audit.js";
-import { requireAdmin, requireUser } from "../lib/auth.js";
+import { requireUser } from "../lib/auth.js";
 import { createCommandExecution, executeTunnelScript, getCommandAgentConfig } from "../lib/command-agent.js";
 import { pool, withTransaction } from "../lib/database.js";
 import { appendNameFilter, nameFilterFields, validateNameFilter } from "../lib/name-filter.js";
 import { argumentBindingsSchema, applyScriptArguments, describeArgumentValueSources, resolveArgumentValues, resolveAvailableVariablesForTunnels, scriptArgumentsSchema } from "../lib/execution-variables.js";
+import { appendTunnelAccess, canReachTunnel, isStaff, tunnelAccessCondition } from "../lib/staff-access.js";
 import { latestEnrollmentJoin, onboardingStatusExpression } from "./tunnels.js";
 
 const platformSchema = z.enum(["windows", "unix"]);
@@ -93,6 +94,9 @@ const scriptSummary = `jsonb_build_object(
   'createdAt', s.created_at
 )`;
 
+// The library is shared by every user, staff included. What a script did on a
+// tunnel is not: runs, their counts, and bulk targets stay within the tunnels
+// the user may reach.
 export async function scriptRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/scripts", { preHandler: requireUser }, async (request) => {
     const query = scriptListQuerySchema.parse(request.query);
@@ -106,6 +110,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
     const offset = (query.page - 1) * query.pageSize;
     const pageValues = [...values, query.pageSize, offset];
+    const access = tunnelAccessCondition(pageValues, "ce.tunnel_id", request.authUser!);
     const limitParameter = values.length + 1;
     const offsetParameter = values.length + 2;
     const [result, countResult] = await Promise.all([
@@ -130,7 +135,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
              FROM tunnel_command_executions ce
              LEFT JOIN managed_script_versions executed_version ON executed_version.id = ce.script_version_id
              LEFT JOIN managed_script_versions saved_version ON saved_version.id = ce.saved_script_version_id
-            WHERE executed_version.script_id = s.id OR saved_version.script_id = s.id
+            WHERE (executed_version.script_id = s.id OR saved_version.script_id = s.id) AND ${access}
          ) execution_stats ON true
         ${where}
         ORDER BY s.name, s.platform
@@ -158,6 +163,8 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
 
   app.get("/api/scripts/:id", { preHandler: requireUser }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const summaryValues: unknown[] = [id];
+    const access = tunnelAccessCondition(summaryValues, "ce.tunnel_id", request.authUser!);
     const [summaryResult, versionsResult] = await Promise.all([
       pool.query(
         `SELECT ${scriptSummary} AS script
@@ -180,10 +187,10 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
                FROM tunnel_command_executions ce
                LEFT JOIN managed_script_versions executed_version ON executed_version.id = ce.script_version_id
                LEFT JOIN managed_script_versions saved_version ON saved_version.id = ce.saved_script_version_id
-              WHERE executed_version.script_id = s.id OR saved_version.script_id = s.id
+              WHERE (executed_version.script_id = s.id OR saved_version.script_id = s.id) AND ${access}
            ) execution_stats ON true
           WHERE s.id = $1`,
-        [id]
+        summaryValues
       ),
       pool.query(
         `SELECT v.id, v.version, v.content, v.arguments, v.created_at AS "createdAt", u.username AS "createdBy"
@@ -198,7 +205,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     return { script: { ...summaryResult.rows[0].script, versions: versionsResult.rows } };
   });
 
-  app.get("/api/scripts/:id/executions", { preHandler: requireAdmin }, async (request, reply) => {
+  app.get("/api/scripts/:id/executions", { preHandler: requireUser }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const query = executionHistorySchema.parse(request.query);
     const offset = (query.page - 1) * query.pageSize;
@@ -220,6 +227,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
        AND ce.bulk_execution_id IS NULL
        AND ($2::int IS NULL OR COALESCE(executed_version.version, saved_version.version) = $2)`;
     const filters: string[] = [];
+    appendTunnelAccess(filters, values, "ce.tunnel_id", request.authUser!);
     if (query.search) {
       values.push(query.search);
       filters.push(`strpos(lower(concat_ws(' ', ce.script_name, executed_script.name, executed_script.description, saved_script.name, saved_script.description, st.display_name, st.tenant_code, st.tunnel_code, u.username)), lower($${values.length})) > 0`);
@@ -297,13 +305,14 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.get("/api/scripts/:id/execution-history", { preHandler: requireAdmin }, async (request, reply) => {
+  app.get("/api/scripts/:id/execution-history", { preHandler: requireUser }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const query = executionHistorySchema.parse(request.query);
     const script = await pool.query("SELECT 1 FROM managed_scripts WHERE id = $1", [id]);
     if (!script.rowCount) return reply.code(404).send({ error: "Script not found" });
     const values: unknown[] = [id, query.version ?? null];
     const filters: string[] = [];
+    appendTunnelAccess(filters, values, "ce.tunnel_id", request.authUser!);
     let searchParameter: string | null = null;
     let fromParameter: string | null = null;
     let toParameter: string | null = null;
@@ -326,13 +335,17 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
       (executed_version.script_id = $1 OR saved_version.script_id = $1)
       AND ($2::int IS NULL OR COALESCE(executed_version.version, saved_version.version) = $2)
       ${filters.length ? `AND ${filters.join(" AND ")}` : ""}`;
+    const statsValues = [...values];
     const regularWhere = `${executionScope} AND ce.bulk_execution_id IS NULL`;
     const bulkFilters: string[] = [];
+    const bulkAccess = tunnelAccessCondition(values, "ce.tunnel_id", request.authUser!);
+    if (isStaff(request.authUser!)) bulkFilters.push("ce.id IS NOT NULL");
     if (searchParameter) {
+      const searchAccess = tunnelAccessCondition(values, "search_ce.tunnel_id", request.authUser!);
       bulkFilters.push(`(strpos(lower(concat_ws(' ', r.name, r.description, bulk_script.name, bulk_script.description, bulk_user.username)), lower(${searchParameter})) > 0 OR EXISTS (
         SELECT 1 FROM tunnel_command_executions search_ce
         JOIN tunnels search_tunnel ON search_tunnel.id = search_ce.tunnel_id
-        WHERE search_ce.bulk_execution_id = r.id
+        WHERE search_ce.bulk_execution_id = r.id AND ${searchAccess}
           AND strpos(lower(concat_ws(' ', search_tunnel.display_name, search_tunnel.tenant_code, search_tunnel.tunnel_code)), lower(${searchParameter})) > 0
       ))`);
     }
@@ -437,7 +450,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
         JOIN managed_script_versions bulk_version ON bulk_version.id = r.saved_script_version_id
         LEFT JOIN managed_scripts bulk_script ON bulk_script.id = r.saved_script_id
         LEFT JOIN users bulk_user ON bulk_user.id = r.requested_by
-        LEFT JOIN tunnel_command_executions ce ON ce.bulk_execution_id = r.id
+        LEFT JOIN tunnel_command_executions ce ON ce.bulk_execution_id = r.id AND ${bulkAccess}
        WHERE ${bulkWhere}
        GROUP BY r.id, bulk_version.version, bulk_script.name, bulk_script.description, bulk_user.username`;
     const limitParameter = values.length + 1;
@@ -461,7 +474,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
            LEFT JOIN managed_scripts executed_script ON executed_script.id = executed_version.script_id
            LEFT JOIN managed_scripts saved_script ON saved_script.id = saved_version.script_id
           WHERE ${executionScope}`,
-        values
+        statsValues
       )
     ]);
     const total = countResult.rows[0]?.total as number ?? 0;
@@ -474,12 +487,17 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.get("/api/scripts/:id/bulk-executions", { preHandler: requireAdmin }, async (request, reply) => {
+  app.get("/api/scripts/:id/bulk-executions", { preHandler: requireUser }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const query = z.object({ page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(5).max(50).default(10) }).parse(request.query);
     const script = await pool.query("SELECT 1 FROM managed_scripts WHERE id = $1", [id]);
     if (!script.rowCount) return reply.code(404).send({ error: "Script not found" });
     const offset = (query.page - 1) * query.pageSize;
+    const staff = isStaff(request.authUser!);
+    const runValues: unknown[] = [id, query.pageSize, offset];
+    const runAccess = tunnelAccessCondition(runValues, "ce.tunnel_id", request.authUser!);
+    const countValues: unknown[] = [id];
+    const countAccess = tunnelAccessCondition(countValues, "ce.tunnel_id", request.authUser!);
     const [runsResult, countResult] = await Promise.all([
       pool.query(
         `SELECT r.id, r.name, r.description,
@@ -493,21 +511,26 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
                 (count(ce.id) FILTER (WHERE ce.status = 'cancelled'))::int AS cancelled,
                 (count(ce.id) FILTER (WHERE ce.status = 'scheduled'))::int AS scheduled
            FROM script_bulk_executions r
-           LEFT JOIN tunnel_command_executions ce ON ce.bulk_execution_id = r.id
+           LEFT JOIN tunnel_command_executions ce ON ce.bulk_execution_id = r.id AND ${runAccess}
            LEFT JOIN users u ON u.id = r.requested_by
-          WHERE r.saved_script_id = $1
+          WHERE r.saved_script_id = $1${staff ? " AND ce.id IS NOT NULL" : ""}
           GROUP BY r.id, u.username
           ORDER BY r.created_at DESC, r.id DESC
           LIMIT $2 OFFSET $3`,
-        [id, query.pageSize, offset]
+        runValues
       ),
-      pool.query("SELECT count(*)::int AS total FROM script_bulk_executions WHERE saved_script_id = $1", [id])
+      pool.query(
+        `SELECT count(*)::int AS total FROM script_bulk_executions r
+          WHERE r.saved_script_id = $1
+            ${staff ? `AND EXISTS (SELECT 1 FROM tunnel_command_executions ce WHERE ce.bulk_execution_id = r.id AND ${countAccess})` : ""}`,
+        countValues
+      )
     ]);
     const total = countResult.rows[0]?.total as number ?? 0;
     return { runs: runsResult.rows, pagination: { page: query.page, pageSize: query.pageSize, total, totalPages: Math.max(1, Math.ceil(total / query.pageSize)) } };
   });
 
-  app.get("/api/scripts/:id/bulk-executions/:runId", { preHandler: requireAdmin }, async (request, reply) => {
+  app.get("/api/scripts/:id/bulk-executions/:runId", { preHandler: requireUser }, async (request, reply) => {
     const { id, runId } = z.object({ id: z.string().uuid(), runId: z.string().uuid() }).parse(request.params);
     const query = z.object({
       status: z.enum(["scheduled", "running", "succeeded", "failed", "timed_out", "cancelled"]).optional(),
@@ -517,18 +540,24 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
       pageSize: z.coerce.number().int().min(5).max(100).default(25)
     }).parse(request.query);
     const offset = (query.page - 1) * query.pageSize;
+    const runValues: unknown[] = [runId, id];
+    const runAccess = tunnelAccessCondition(runValues, "ce.tunnel_id", request.authUser!);
     const runResult = await pool.query(
       `SELECT r.id, r.name, r.description,
               r.saved_script_version_id AS "scriptVersionId", r.timeout_ms AS "timeoutMs", r.argument_overrides AS "argumentBindings",
               r.created_at AS "createdAt", u.username AS "requestedBy", r.requested_via AS "requestedVia"
          FROM script_bulk_executions r
          LEFT JOIN users u ON u.id = r.requested_by
-        WHERE r.id = $1 AND r.saved_script_id = $2`,
-      [runId, id]
+        WHERE r.id = $1 AND r.saved_script_id = $2
+          ${isStaff(request.authUser!) ? `AND EXISTS (SELECT 1 FROM tunnel_command_executions ce WHERE ce.bulk_execution_id = r.id AND ${runAccess})` : ""}`,
+      runValues
     );
     if (!runResult.rowCount) return reply.code(404).send({ error: "Bulk execution not found" });
     const values: unknown[] = [runId];
     const conditions = ["ce.bulk_execution_id = $1"];
+    appendTunnelAccess(conditions, values, "ce.tunnel_id", request.authUser!);
+    const summaryValues: unknown[] = [runId];
+    const summaryAccess = tunnelAccessCondition(summaryValues, "ce.tunnel_id", request.authUser!);
     if (query.status) { values.push(query.status); conditions.push(`ce.status = $${values.length}`); }
     if (query.tunnelId) { values.push(query.tunnelId); conditions.push(`ce.tunnel_id = $${values.length}`); }
     if (query.tunnelSearch) {
@@ -579,8 +608,8 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
                 (count(*) FILTER (WHERE status = 'timed_out'))::int AS "timedOut",
                 (count(*) FILTER (WHERE status = 'cancelled'))::int AS cancelled,
                 (count(*) FILTER (WHERE status = 'scheduled'))::int AS scheduled
-           FROM tunnel_command_executions WHERE bulk_execution_id = $1`,
-        [runId]
+           FROM tunnel_command_executions ce WHERE ce.bulk_execution_id = $1 AND ${summaryAccess}`,
+        summaryValues
       )
     ]);
     return {
@@ -591,7 +620,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.post("/api/scripts/:id/bulk-execute", { preHandler: requireAdmin }, async (request, reply) => {
+  app.post("/api/scripts/:id/bulk-execute", { preHandler: requireUser }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = bulkExecuteSchema.parse(request.body);
     const selectedVersion = await pool.query(
@@ -621,6 +650,11 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     }
     const tunnelIds = body.selectAll ? undefined : body.tunnelIds;
     if (!tunnelIds?.length && !body.selectAll) return reply.code(400).send({ error: "No tunnels selected" });
+    if (tunnelIds && isStaff(request.authUser!)) {
+      const reachable = await Promise.all(tunnelIds.map((tunnelId) => canReachTunnel(request.authUser!, tunnelId)));
+      if (reachable.includes(false)) return reply.code(404).send({ error: "Tunnel not found" });
+    }
+    appendTunnelAccess(conditions, values, "s.id", request.authUser!);
     if (tunnelIds?.length) { values.push(tunnelIds); conditions.push(`s.id = ANY($${values.length}::uuid[])`); }
     const targetResult = await pool.query(
       `SELECT s.id, e.id AS "enrollmentId", e.platform,
@@ -743,7 +777,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(202).send({ bulkExecutionId: run.id, scriptId: id, scriptVersionId: version.id, name: body.name, selectedCount: executions.length, executionIds: executions, timeoutMs });
   });
 
-  app.post("/api/scripts", { preHandler: requireAdmin }, async (request, reply) => {
+  app.post("/api/scripts", { preHandler: requireUser }, async (request, reply) => {
     const body = scriptCreateSchema.parse(request.body);
     const languageError = validateLanguage(body.platform, body.language);
     if (languageError) return reply.code(400).send({ error: languageError });
@@ -772,7 +806,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(201).send({ id: created.id, versionId: created.versionId });
   });
 
-  app.patch("/api/scripts/:id", { preHandler: requireAdmin }, async (request, reply) => {
+  app.patch("/api/scripts/:id", { preHandler: requireUser }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = scriptUpdateSchema.parse(request.body);
     const current = await pool.query("SELECT platform, language FROM managed_scripts WHERE id = $1", [id]);
@@ -793,7 +827,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     return { success: Boolean(result.rowCount) };
   });
 
-  app.delete("/api/scripts/:id", { preHandler: requireAdmin }, async (request, reply) => {
+  app.delete("/api/scripts/:id", { preHandler: requireUser }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const deleted = await withTransaction(async (client) => {
       const script = await client.query("SELECT id, name FROM managed_scripts WHERE id = $1 FOR UPDATE", [id]);
@@ -824,7 +858,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     return { success: true, ...deleted };
   });
 
-  app.post("/api/scripts/:id/versions", { preHandler: requireAdmin }, async (request, reply) => {
+  app.post("/api/scripts/:id/versions", { preHandler: requireUser }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = versionSchema.parse(request.body);
     const version = await withTransaction(async (client) => {

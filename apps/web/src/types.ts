@@ -88,7 +88,7 @@ export type FolderListing = {
   entries: StorageEntry[];
 };
 
-/** Staff only receive publicBaseUrl, configured, branding, and fileStorage. */
+/** Staff only receive publicBaseUrl, configured, branding, fileStorage, mcp, and, once they were given a tunnel, executionVariables. */
 export type AppSettings = {
   publicBaseUrl: string;
   configured: boolean;
