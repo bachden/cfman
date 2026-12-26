@@ -36,7 +36,7 @@ export function UsersPage() {
   const { data, isLoading, error } = useQuery({
     queryKey: ["users"],
     queryFn: () => api.get<{ users: ManagedUser[]; pendingRemoteAccess: PendingRemoteAccess[] }>("/api/users"),
-    refetchInterval: (query) => query.state.data?.pendingRemoteAccess.length ? 5_000 : false
+    refetchInterval: (query) => query.state.data?.pendingRemoteAccess.length ? 2_000 : false
   });
   const pendingAccess = data?.pendingRemoteAccess ?? [];
   const failedAccess = pendingAccess.filter((item) => item.error);
