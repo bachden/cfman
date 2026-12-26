@@ -160,21 +160,31 @@ npm run dev
 
 Manage accounts under **Users**. Everyone changes their own password and signs out under **My profile**, opened from their name at the bottom of the sidebar. The owner can transfer ownership to any other user, and becomes an admin by doing so.
 
-On a tunnel they were given, staff can view it, run saved and inline scripts, transfer files, verify endpoints, and open browser RDP or SSH. They cannot add, delete, enroll, upgrade, or reconfigure tunnels. Browser RDP and SSH are also guarded by Cloudflare Access, so a staff member's email has to be among the account's operator emails.
+Each tunnel is given at one of three levels, and each level includes the ones before it:
+
+| Level | On that tunnel, staff can |
+| --- | --- |
+| View | See its state and routes, refresh and verify it, and read its execution history, output and argument values included. |
+| Operate | Run approved scripts, alone or in bulk, read the variables that apply to it, and cancel the runs they started. |
+| Full | Run inline scripts and their own unapproved versions, transfer files, open browser RDP or SSH, and cancel any run. This is control of the machine. |
+
+No level lets staff add, delete, enroll, upgrade, or reconfigure tunnels. Do not give Full on the machine cfman runs on: it is control of cfman.
+
+The levels do not reach Cloudflare Access, which guards browser RDP and SSH: below Full cfman hides their address, but anyone among the account's operator emails who knows it can still open it. Someone at Full needs their email in that list.
 
 The script library is shared by every user: everyone reads and runs what is in it, but what staff put there waits for an administrator.
 
-- A version that staff add, a script they create, or an inline run they save is **pending**. Automation rules that look up a script and bulk runs use the newest approved version meanwhile. Its author can already run a pending version, on one tunnel at a time.
+- A version that staff add, a script they create, or an inline run they save is **pending**. Automation rules that look up a script and bulk runs use the newest approved version meanwhile. Its author can already run a pending version, on one tunnel at a time, where they have Full access.
 - When staff rename a script that is in use, change its other details, or archive it, that becomes a request and changes nothing until it is approved. A script of their own in which nothing was approved yet they change freely.
 - Owners and admins approve or reject on the **Scripts** page, in a browser: no MCP token can. A rejection needs a reason, which is shown on the script. What they change themselves is approved right away, also through MCP.
 
 Scripts are archived, not deleted. An archived script cannot run, not even from an automation rule; its versions and run history stay, its name becomes free, and an admin can restore it.
 
-Staff bulk runs only target the tunnels they were given, and staff only see runs on those tunnels. Automation rules stay with admins.
+Staff bulk runs only target the tunnels they have at least Operate access to, and staff only see runs on those tunnels. Automation rules stay with admins.
 
 The file store is open to every user: staff can browse, upload, rename, and delete anything in it. Only an admin can change the upload limit or send a stored file to a notification channel.
 
-Staff can map any variable that applies to a tunnel, global and account variables included, to a script argument, and so read its value.
+With Operate access staff can map any variable that applies to a tunnel, global and account variables included, to a script argument, and so read its value.
 
 Every user can create MCP tokens for themselves. A token has the rights of its user, follows their role when it changes, and stops working when they are deleted or an admin resets their password. No token can manage users or create tokens.
 

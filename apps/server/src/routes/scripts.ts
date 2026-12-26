@@ -1,12 +1,12 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { writeAudit } from "../lib/audit.js";
-import { requireAdmin, requireAdminSession, requireUser } from "../lib/auth.js";
+import { accessError, requireAdmin, requireAdminSession, requireUser } from "../lib/auth.js";
 import { createCommandExecution, executeTunnelScript, getCommandAgentConfig } from "../lib/command-agent.js";
 import { pool, withTransaction } from "../lib/database.js";
 import { appendNameFilter, nameFilterFields, validateNameFilter } from "../lib/name-filter.js";
 import { argumentBindingsSchema, applyScriptArguments, describeArgumentValueSources, resolveArgumentValues, resolveAvailableVariablesForTunnels, scriptArgumentsSchema } from "../lib/execution-variables.js";
-import { appendTunnelAccess, canReachTunnel, isStaff, tunnelAccessCondition } from "../lib/staff-access.js";
+import { allows, appendTunnelAccess, isStaff, tunnelAccessCondition, tunnelAccessLevels } from "../lib/staff-access.js";
 import { archiveScript, initialReview, latestApprovedVersionJoin, lockActiveScript, restoreScript, reviewRequest, reviewVersion, updateScriptDetails } from "../lib/script-review.js";
 import { latestEnrollmentJoin, onboardingStatusExpression } from "./tunnels.js";
 
@@ -711,10 +711,11 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     const tunnelIds = body.selectAll ? undefined : body.tunnelIds;
     if (!tunnelIds?.length && !body.selectAll) return reply.code(400).send({ error: "No tunnels selected" });
     if (tunnelIds && isStaff(request.authUser!)) {
-      const reachable = await Promise.all(tunnelIds.map((tunnelId) => canReachTunnel(request.authUser!, tunnelId)));
-      if (reachable.includes(false)) return reply.code(404).send({ error: "Tunnel not found" });
+      const levels = await tunnelAccessLevels(request.authUser!, tunnelIds);
+      if (tunnelIds.some((tunnelId) => !levels.has(tunnelId.toLowerCase()))) return reply.code(404).send({ error: "Tunnel not found" });
+      if ([...levels.values()].some((level) => !allows(level, "operate"))) return reply.code(403).send({ error: accessError("operate") });
     }
-    appendTunnelAccess(conditions, values, "s.id", request.authUser!);
+    appendTunnelAccess(conditions, values, "s.id", request.authUser!, "operate");
     if (tunnelIds?.length) { values.push(tunnelIds); conditions.push(`s.id = ANY($${values.length}::uuid[])`); }
     const targetResult = await pool.query(
       `SELECT s.id, e.id AS "enrollmentId", e.platform,

@@ -3,7 +3,7 @@ import { config } from "../config.js";
 import { pool } from "./database.js";
 import { createOpaqueToken, hashToken } from "./security.js";
 import { authenticateMcpToken } from "./mcp-access.js";
-import { canReachTunnel, isStaff } from "./staff-access.js";
+import { allows, isStaff, tunnelAccessLevel, type AccessLevel } from "./staff-access.js";
 
 export const SESSION_COOKIE = "cfman_session";
 
@@ -102,12 +102,16 @@ export async function requireAdminSession(request: FastifyRequest, reply: Fastif
   if (!reply.sent) await refuseStaff(request, reply);
 }
 
-/** Owner, admin, or a staff member who was given the tunnel named in the path. */
-export async function requireTunnelAccess(request: FastifyRequest, reply: FastifyReply): Promise<void> {
-  await requireUser(request, reply);
-  if (reply.sent || !request.authUser) return;
-  const params = request.params as { id?: string; tunnelId?: string };
-  if (!(await canReachTunnel(request.authUser, params.tunnelId ?? params.id ?? ""))) {
-    await reply.code(404).send({ error: "Tunnel not found" });
-  }
+/** Owner, admin, or a staff member with at least this level on the tunnel named in the path. */
+export function requireTunnelAccess(needed: AccessLevel) {
+  return async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    await requireUser(request, reply);
+    if (reply.sent || !request.authUser) return;
+    const params = request.params as { id?: string; tunnelId?: string };
+    const level = await tunnelAccessLevel(request.authUser, params.tunnelId ?? params.id ?? "");
+    if (!level) await reply.code(404).send({ error: "Tunnel not found" });
+    else if (!allows(level, needed)) await reply.code(403).send({ error: accessError(needed) });
+  };
 }
+
+export const accessError = (needed: AccessLevel) => `This needs ${needed === "full" ? "Full" : "Operate"} access to the tunnel. Ask an administrator`;

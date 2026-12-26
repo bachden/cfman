@@ -4,13 +4,13 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { writeAudit } from "../lib/audit.js";
 import { getPublicBaseUrl } from "../lib/app-settings.js";
-import { requireAdmin, requireTunnelAccess, requireUser } from "../lib/auth.js";
+import { accessError, requireAdmin, requireTunnelAccess, requireUser } from "../lib/auth.js";
 import { CloudflareClient } from "../lib/cloudflare.js";
 import { cloudflaredVersionNumber } from "../lib/cloudflared-release.js";
 import { describeComponents } from "../lib/component-upgrades.js";
 import { pool, withTransaction } from "../lib/database.js";
 import { initialReview } from "../lib/script-review.js";
-import { appendTunnelAccess, canReachTunnel } from "../lib/staff-access.js";
+import { ACCESS_LEVELS, allows, appendTunnelAccess, limitTunnel, tunnelAccessLevel, tunnelAccessLevels, type AccessLevel } from "../lib/staff-access.js";
 import { appendNameFilter, nameFilterFields, validateNameFilter } from "../lib/name-filter.js";
 import { decryptSecret, encryptSecret } from "../lib/security.js";
 import { reconfigureTunnel } from "../lib/provisioning.js";
@@ -116,6 +116,8 @@ const listQuerySchema = z.object({
   cfTunnelStatus: z.string().trim().max(40).optional(),
   enrollmentStatus: z.string().trim().max(40).optional(),
   activeEnrollmentPlatform: z.enum(["windows", "unix"]).optional(),
+  // Leaves out the tunnels a staff member has less than this on.
+  minAccess: z.enum(ACCESS_LEVELS).default("view"),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(5).max(100).default(25)
 }).superRefine(validateNameFilter);
@@ -696,6 +698,10 @@ function preparePublications(
   }));
 }
 
+function mayCancel(level: AccessLevel | null, requestedBy: string | null, userId: string): boolean {
+  return allows(level, "full") || (allows(level, "operate") && requestedBy === userId);
+}
+
 function withComponents<T extends Record<string, any>>(tunnel: T) {
   return {
     ...tunnel,
@@ -724,7 +730,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
     const query = listQuerySchema.parse(request.query);
     const values: unknown[] = [];
     const conditions: string[] = [];
-    appendTunnelAccess(conditions, values, "s.id", request.authUser!);
+    appendTunnelAccess(conditions, values, "s.id", request.authUser!, query.minAccess);
     appendNameFilter(conditions, values, ["s.display_name", "s.tunnel_code"], query);
     if (query.search) {
       values.push(`%${query.search}%`);
@@ -783,8 +789,9 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
        ORDER BY s.created_at DESC
        LIMIT $${limitParameter} OFFSET $${offsetParameter}
     `, pageValues);
+    const levels = await tunnelAccessLevels(request.authUser!, result.rows.map((row) => row.id));
     return {
-      tunnels: result.rows.map(withComponents),
+      tunnels: result.rows.map((row) => limitTunnel(withComponents(row), levels.get(row.id) ?? "view")),
       pagination: {
         page: query.page,
         pageSize: query.pageSize,
@@ -794,7 +801,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.get("/api/tunnels/:id", { preHandler: requireTunnelAccess }, async (request, reply) => {
+  app.get("/api/tunnels/:id", { preHandler: requireTunnelAccess("view") }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const result = await pool.query(`
       SELECT s.id, s.tenant_code AS "tenantCode", s.tunnel_code AS "tunnelCode", s.display_name AS "displayName", s.execution_variables AS "executionVariables",
@@ -823,7 +830,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
        WHERE s.id = $1
     `, [id]);
     if (!result.rowCount) return reply.code(404).send({ error: "Tunnel not found" });
-    return { tunnel: withComponents(result.rows[0]) };
+    return { tunnel: limitTunnel(withComponents(result.rows[0]), await tunnelAccessLevel(request.authUser!, id) ?? "view") };
   });
 
   app.get("/api/tunnels/:id/enrollments", { preHandler: requireAdmin }, async (request, reply) => {
@@ -1454,7 +1461,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.get("/api/tunnels/:id/command-executions", { preHandler: requireTunnelAccess }, async (request, reply) => {
+  app.get("/api/tunnels/:id/command-executions", { preHandler: requireTunnelAccess("view") }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const query = commandExecutionListSchema.parse(request.query);
     const offset = (query.page - 1) * query.pageSize;
@@ -1548,11 +1555,11 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.get("/api/tunnels/:tunnelId/command-executions/:executionId/logs", { preHandler: requireTunnelAccess }, async (request, reply) => {
+  app.get("/api/tunnels/:tunnelId/command-executions/:executionId/logs", { preHandler: requireTunnelAccess("view") }, async (request, reply) => {
     const { tunnelId, executionId } = z.object({ tunnelId: z.string().uuid(), executionId: z.string().uuid() }).parse(request.params);
     const query = commandExecutionLogListSchema.parse(request.query);
     const execution = await pool.query(
-      `SELECT id, status, task_id AS "taskId", process_id AS "processId", stdout, stderr, error FROM tunnel_command_executions
+      `SELECT id, status, task_id AS "taskId", process_id AS "processId", stdout, stderr, error, requested_by FROM tunnel_command_executions
         WHERE id = $1 AND tunnel_id = $2`,
       [executionId, tunnelId]
     );
@@ -1564,11 +1571,18 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
         ORDER BY id ASC LIMIT $3`,
       [executionId, query.after, query.limit]
     );
-    return { execution: execution.rows[0], logs: logs.rows, nextAfter: logs.rows.at(-1)?.id ?? query.after };
+    const { requested_by: requestedBy, ...state } = execution.rows[0];
+    const canCancel = mayCancel(await tunnelAccessLevel(request.authUser!, tunnelId), requestedBy, request.authUser!.id);
+    return { execution: state, canCancel, logs: logs.rows, nextAfter: logs.rows.at(-1)?.id ?? query.after };
   });
 
-  app.post("/api/tunnels/:tunnelId/command-executions/:executionId/cancel", { preHandler: requireTunnelAccess }, async (request, reply) => {
+  app.post("/api/tunnels/:tunnelId/command-executions/:executionId/cancel", { preHandler: requireTunnelAccess("operate") }, async (request, reply) => {
     const { tunnelId, executionId } = z.object({ tunnelId: z.string().uuid(), executionId: z.string().uuid() }).parse(request.params);
+    const requested = await pool.query("SELECT requested_by FROM tunnel_command_executions WHERE id = $1 AND tunnel_id = $2", [executionId, tunnelId]);
+    if (!requested.rowCount) return reply.code(404).send({ error: "Command execution not found" });
+    if (!mayCancel(await tunnelAccessLevel(request.authUser!, tunnelId), requested.rows[0].requested_by, request.authUser!.id)) {
+      return reply.code(403).send({ error: "With Operate access you can only cancel what you started" });
+    }
     try {
       const result = await cancelCommandExecution(tunnelId, executionId);
       await writeAudit({
@@ -1586,9 +1600,11 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.post("/api/tunnels/:id/commands/execute", { preHandler: requireTunnelAccess }, async (request, reply) => {
+  app.post("/api/tunnels/:id/commands/execute", { preHandler: requireTunnelAccess("operate") }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = executeScriptSchema.parse(request.body);
+    const full = allows(await tunnelAccessLevel(request.authUser!, id), "full");
+    if (!body.scriptVersionId && !full) return reply.code(403).send({ error: accessError("full") });
     try {
       const result = await executeScriptOnTunnel({
         tunnelId: id,
@@ -1599,6 +1615,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
         timeoutMs: body.timeoutMs,
         arguments: body.arguments,
         argumentBindings: body.argumentBindings,
+        allowOwnDraft: full,
         requestedBy: request.authUser!.id,
         requestedVia: request.authUser!.sessionId === null ? "mcp" : "web"
       });
@@ -1611,7 +1628,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.post("/api/tunnels/:id/execution-variables/resolve", { preHandler: requireTunnelAccess }, async (request, reply) => {
+  app.post("/api/tunnels/:id/execution-variables/resolve", { preHandler: requireTunnelAccess("operate") }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = resolveExecutionVariablesSchema.parse(request.body);
     let argumentsList: ScriptArgument[] = [];
@@ -1659,7 +1676,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
     return { variables: body.variables };
   });
 
-  app.post("/api/tunnels/:tunnelId/commands/executions/:executionId/save-script", { preHandler: requireTunnelAccess }, async (request, reply) => {
+  app.post("/api/tunnels/:tunnelId/commands/executions/:executionId/save-script", { preHandler: requireTunnelAccess("operate") }, async (request, reply) => {
     const { tunnelId, executionId } = z.object({
       tunnelId: z.string().uuid(),
       executionId: z.string().uuid()
@@ -2100,7 +2117,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
     return { success: true, revoked };
   });
 
-  app.post("/api/tunnels/:id/verify", { preHandler: requireTunnelAccess }, async (request, reply) => {
+  app.post("/api/tunnels/:id/verify", { preHandler: requireTunnelAccess("view") }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = z.object({ publicationId: z.string().uuid().optional(), routeId: z.string().uuid().optional() }).parse(request.body ?? {});
     const tunnelAccount = await pool.query("SELECT account_id FROM tunnels WHERE id = $1", [id]);
@@ -2118,8 +2135,8 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/api/tunnels/refresh", { preHandler: requireUser }, async (request, reply) => {
     const body = refreshTunnelsSchema.parse(request.body);
-    const reachable = await Promise.all(body.tunnelIds.map((tunnelId) => canReachTunnel(request.authUser!, tunnelId)));
-    if (reachable.includes(false)) return reply.code(404).send({ error: "Tunnel not found" });
+    const levels = await tunnelAccessLevels(request.authUser!, body.tunnelIds);
+    if (body.tunnelIds.some((tunnelId) => !levels.has(tunnelId.toLowerCase()))) return reply.code(404).send({ error: "Tunnel not found" });
     if (body.scope !== "endpoints") {
       const tunnelAccounts = await pool.query(
         "SELECT id, account_id FROM tunnels WHERE id = ANY($1::uuid[]) AND account_id IS NOT NULL",

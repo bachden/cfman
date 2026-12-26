@@ -95,7 +95,7 @@ export function ScriptDrawer({ scriptId, version, initialBulkRunId, openSeq, onC
   // own and nothing in it was approved.
   const needsApproval = !isAdmin && !(detail?.createdById === userId && detail.latestVersion === null);
   const bulkListPageSize = 5;
-  const bulkFilterParams = new URLSearchParams({ page: String(bulkTunnelPage), pageSize: String(bulkListPageSize) });
+  const bulkFilterParams = new URLSearchParams({ page: String(bulkTunnelPage), pageSize: String(bulkListPageSize), minAccess: "operate" });
   if (bulkNameFilter) bulkFilterParams.set("name", bulkNameFilter);
   if (bulkTenantCode) bulkFilterParams.set("tenantCode", bulkTenantCode);
   if (bulkCfTunnelStatus) bulkFilterParams.set("cfTunnelStatus", bulkCfTunnelStatus);

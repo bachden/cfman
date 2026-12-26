@@ -6,7 +6,14 @@ import { api } from "../api";
 import { ROLE_LABELS, useCurrentUser } from "../components/CurrentUser";
 import { Modal } from "../components/Modal";
 import { PageHeader } from "../components/PageHeader";
-import type { ManagedUser, Tunnel } from "../types";
+import { cfmanSelfPublication } from "../components/StatusBadge";
+import type { AccessLevel, AppSettings, ManagedUser, Tunnel, TunnelGrant } from "../types";
+
+const LEVELS: Array<{ value: AccessLevel; label: string; help: string }> = [
+  { value: "view", label: "View", help: "see its state, routes, and what ran on it" },
+  { value: "operate", label: "Operate", help: "also run approved scripts, and cancel their own runs" },
+  { value: "full", label: "Full", help: "also run inline scripts, transfer files, and open remote desktop or SSH" }
+];
 
 type Dialog = { kind: "access" | "password" | "two-factor" | "role" | "delete" | "transfer"; user: ManagedUser };
 
@@ -14,7 +21,8 @@ const field = (event: FormEvent<HTMLFormElement>, name: string) => new FormData(
 
 function tunnelCount(user: ManagedUser): string {
   if (user.role !== "staff") return "All";
-  return String(user.tunnelIds.length);
+  const full = user.tunnels.filter((grant) => grant.level === "full").length;
+  return `${user.tunnels.length}${full ? ` · ${full} full` : ""}`;
 }
 
 export function UsersPage() {
@@ -138,8 +146,16 @@ export function UsersPage() {
   </div>;
 }
 
-function AccessDialog({ user, saving, onClose, onSave }: { user: ManagedUser; saving: boolean; onClose: () => void; onSave: (access: { tunnelIds: string[] }) => void }) {
-  const [tunnelIds, setTunnelIds] = useState(user.tunnelIds);
+function AccessDialog({ user, saving, onClose, onSave }: { user: ManagedUser; saving: boolean; onClose: () => void; onSave: (access: { tunnels: TunnelGrant[] }) => void }) {
+  const [levels, setLevels] = useState<Record<string, AccessLevel>>(() => Object.fromEntries(user.tunnels.map((grant) => [grant.tunnelId, grant.level])));
+  // What a newly ticked tunnel gets, and what "Give to shown" sets.
+  const [level, setLevel] = useState<AccessLevel>("operate");
+  const { data: settings } = useQuery({ queryKey: ["settings"], queryFn: () => api.get<{ settings: AppSettings }>("/api/settings") });
+  const setLevelOf = (ids: string[], next: AccessLevel | null) => setLevels((current) => {
+    const changed = { ...current };
+    for (const id of ids) if (next) changed[id] = next; else delete changed[id];
+    return changed;
+  });
   const [search, setSearch] = useState("");
   const { data: tunnels, error } = useQuery({
     queryKey: ["tunnels", "all"],
@@ -155,29 +171,34 @@ function AccessDialog({ user, saving, onClose, onSave }: { user: ManagedUser; sa
   });
   const term = search.trim().toLowerCase();
   const visible = (tunnels ?? []).filter((tunnel) => !term || `${tunnel.displayName} ${tunnel.tenantCode} ${tunnel.tunnelCode}`.toLowerCase().includes(term));
-  const unselected = visible.filter((tunnel) => !tunnelIds.includes(tunnel.id));
+  const visibleIds = visible.map((tunnel) => tunnel.id);
+  const selfInFull = (tunnels ?? []).find((tunnel) => levels[tunnel.id] === "full" && cfmanSelfPublication(tunnel, settings?.settings.publicBaseUrl));
+  const levelOptions = LEVELS.map(({ value, label }) => <option key={value} value={value}>{label}</option>);
   return <Modal open title={`Tunnels · ${user.username}`} width="wide" onClose={onClose}>
     <div className="form-stack">
-      <p className="field-note">On these tunnels {user.username} can run scripts, transfer files, and open remote access. Scripts run as <code>SYSTEM</code> or root, so this is full control of the machine.</p>
+      <ul className="field-note access-levels">{LEVELS.map(({ value, label, help }) => <li key={value}><strong>{label}</strong>: {help}</li>)}</ul>
+      <p className="field-note">Scripts run and files move as <code>SYSTEM</code> or root, so Full is control of the machine. Remote desktop and SSH are also open, by their address, to every operator email of the Cloudflare account, whatever is set here.</p>
       <div className="access-picker-head">
         <label className="search-box"><Search size={15} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Filter tunnels" /></label>
-        <span>{tunnelIds.length} selected</span>
-        <button className="button button-secondary button-small" type="button" disabled={!visible.length} onClick={() => setTunnelIds((current) => unselected.length
-          ? [...current, ...unselected.map((tunnel) => tunnel.id)]
-          : current.filter((id) => !visible.some((tunnel) => tunnel.id === id)))}>{unselected.length || !visible.length ? "Select shown" : "Clear shown"}</button>
+        <span>{Object.keys(levels).length} selected</span>
+        <select value={level} aria-label="Access level to give" onChange={(event) => setLevel(event.target.value as AccessLevel)}>{levelOptions}</select>
+        <button className="button button-secondary button-small" type="button" disabled={!visible.length} onClick={() => setLevelOf(visibleIds, level)}>Give to shown</button>
+        <button className="button button-secondary button-small" type="button" disabled={!visibleIds.some((id) => levels[id])} onClick={() => setLevelOf(visibleIds, null)}>Clear shown</button>
       </div>
       <div className="storage-picker-list access-picker-list">
         {error ? <div className="quiet-empty">{error instanceof Error ? error.message : "Unable to load tunnels"}</div>
           : !tunnels ? <div className="quiet-empty">Loading tunnels...</div>
             : !visible.length ? <div className="quiet-empty">No tunnels match</div>
-              : visible.map((tunnel) => <label key={tunnel.id} className="storage-picker-row">
-                <input type="checkbox" checked={tunnelIds.includes(tunnel.id)} onChange={() => setTunnelIds((current) => current.includes(tunnel.id) ? current.filter((id) => id !== tunnel.id) : [...current, tunnel.id])} />
-                <span>{tunnel.displayName}</span><small>{tunnel.tenantCode} · {tunnel.tunnelCode}</small>
-              </label>)}
+              : visible.map((tunnel) => <div key={tunnel.id} className="storage-picker-row">
+                <label><input type="checkbox" checked={Boolean(levels[tunnel.id])} onChange={(event) => setLevelOf([tunnel.id], event.target.checked ? level : null)} />
+                  <span>{tunnel.displayName}</span><small>{tunnel.tenantCode} · {tunnel.tunnelCode}</small></label>
+                <select value={levels[tunnel.id] ?? ""} aria-label={`Access to ${tunnel.displayName}`} onChange={(event) => setLevelOf([tunnel.id], (event.target.value || null) as AccessLevel | null)}><option value="">No access</option>{levelOptions}</select>
+              </div>)}
       </div>
+      {selfInFull && <p className="field-note access-self-warning">{selfInFull.displayName} is the machine cfman itself runs on. Full access to it is control of cfman and of every tunnel.</p>}
       <div className="form-actions">
         <button className="button button-secondary cancel-button-left" type="button" onClick={onClose}>Cancel</button>
-        <button className="button button-primary" type="button" disabled={saving} onClick={() => onSave({ tunnelIds })}>{saving ? "Saving..." : "Save tunnels"}</button>
+        <button className="button button-primary" type="button" disabled={saving} onClick={() => onSave({ tunnels: Object.entries(levels).map(([tunnelId, granted]) => ({ tunnelId, level: granted })) })}>{saving ? "Saving..." : "Save tunnels"}</button>
       </div>
     </div>
   </Modal>;

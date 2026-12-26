@@ -1243,4 +1243,8 @@ tbody tr:hover td { background: #fbfcfb; }
 .access-picker-list { height: auto; max-height: 320px; }
 .access-picker-head { display: flex; align-items: center; gap: 10px; }
 .access-picker-head .search-box { flex: 1; }
+.access-picker-head select, .access-picker-list select { height: 28px; padding: 0 8px; color: #465249; background: white; border: 1px solid var(--line-strong); border-radius: 5px; font-size: 11px; }
+.access-picker-list .storage-picker-row label { flex: 1; min-width: 0; min-height: 38px; display: flex; align-items: center; gap: 9px; cursor: pointer; }
+.access-levels { margin: 0; padding-left: 16px; }
+.access-self-warning { color: #8d4234; font-weight: 700; }
 .access-picker-head > span { color: var(--muted); font-size: 10px; white-space: nowrap; }

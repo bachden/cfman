@@ -28,6 +28,7 @@ type ExecutionLogResponse = {
   execution: Pick<TunnelCommandExecution, "status" | "taskId" | "processId" | "stdout" | "stderr" | "error">;
   logs: Array<{ id: number; stream: "stdout" | "stderr"; line: string; createdAt: string }>;
   nextAfter: number;
+  canCancel: boolean;
 };
 
 type LogStreamFilter = "stdout" | "stderr" | "all";
@@ -107,7 +108,7 @@ export function ExecutionLog({ tunnelId, execution }: { tunnelId: string; execut
       </div>
       {copyValue && <CopyButton value={copyValue} label="Copy visible log" iconOnly />}
       <button className="icon-button" type="button" title="Refresh execution log" aria-label="Refresh execution log" disabled={isFetching} onClick={() => void refetch()}><RefreshCw size={14} className={isFetching ? "spin-icon" : undefined} /></button>
-      {active && <button className="button button-danger button-small" type="button" disabled={cancel.isPending} onClick={() => cancel.mutate()}><Ban size={14} />{cancel.isPending ? "Cancelling..." : "Cancel execution"}</button>}
+      {active && data?.canCancel && <button className="button button-danger button-small" type="button" disabled={cancel.isPending} onClick={() => cancel.mutate()}><Ban size={14} />{cancel.isPending ? "Cancelling..." : "Cancel execution"}</button>}
     </div>
     {current.error && <div className="inline-alert">{current.error}</div>}
     {logs.length ? filteredLogs.length ? <pre className="streaming-log">{filteredLogs.map((line) => <span className={`stream-line stream-line-${line.stream}`} key={line.id}><small>{line.stream}</small>{line.line}{"\n"}</span>)}</pre> : <div className="quiet-empty">No {streamFilter} output has been reported.</div> : <>

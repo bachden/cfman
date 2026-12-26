@@ -98,7 +98,7 @@ test("staff see and use only the tunnels they were given", async () => {
   assert.deepEqual((await call("sam", "GET", "/api/tunnels")).json().tunnels, []);
   assert.equal((await call("sam", "GET", `/api/tunnels/${sharedTunnel}`)).statusCode, 404);
 
-  assert.equal((await call("alice", "PUT", `/api/users/${ids.sam}/access`, { tunnelIds: [sharedTunnel] })).statusCode, 200);
+  assert.equal((await call("alice", "PUT", `/api/users/${ids.sam}/access`, { tunnels: [{ tunnelId: sharedTunnel, level: "full" }] })).statusCode, 200);
   const list = (await call("sam", "GET", "/api/tunnels")).json();
   assert.deepEqual(list.tunnels.map((tunnel: { id: string }) => tunnel.id), [sharedTunnel]);
   assert.equal(list.pagination.total, 1);
@@ -186,6 +186,69 @@ test("staff run and see a script only on the tunnels they were given", async () 
   assert.equal((await save(hiddenTunnel)).statusCode, 404);
 
   assert.equal((await app.inject({ method: "GET", url: "/api/scripts", headers: { host } })).statusCode, 401);
+});
+
+test("the level on a tunnel decides how far staff may go on it", async () => {
+  const grant = (level: string, more: object[] = []) => call("alice", "PUT", `/api/users/${ids.sam}/access`, { tunnels: [{ tunnelId: sharedTunnel, level }, ...more] });
+  const { id: scriptId, versionId } = (await call("root", "POST", "/api/scripts", { name: "Levels", platform: "unix", language: "bash", content: "id" })).json();
+  const draft = (await call("sam", "POST", `/api/scripts/${scriptId}/versions`, { content: "whoami" })).json().versionId;
+  await pool.query("INSERT INTO enrollments(tunnel_id, token_hash, platform, status, expires_at) VALUES ($1, 'level-test', 'unix', 'installed', now())", [sharedTunnel]);
+  await pool.query("UPDATE tunnels SET ssh_url = 'https://ssh.example', execution_variables = '{\"SITE\":\"1\"}' WHERE id = $1", [sharedTunnel]);
+  const running = async (by: string) => (await pool.query(
+    "INSERT INTO tunnel_command_executions(tunnel_id, script, timeout_ms, script_type, script_name, status, requested_by) VALUES ($1, 'id', 1000, 'inline', 'Run', 'running', $2) RETURNING id",
+    [sharedTunnel, ids[by]]
+  )).rows[0].id as string;
+  const own = await running("sam");
+  const other = await running("root");
+  const base = `/api/tunnels/${sharedTunnel}`;
+  // 409 is past every access check: the tunnel has no command agent.
+  const expected: Array<[string, Method, string, object | undefined, Record<"view" | "operate" | "full", number>]> = [
+    ["read", "GET", base, undefined, { view: 200, operate: 200, full: 200 }],
+    ["history", "GET", `${base}/command-executions`, undefined, { view: 200, operate: 200, full: 200 }],
+    ["variables", "POST", `${base}/execution-variables/resolve`, {}, { view: 403, operate: 200, full: 200 }],
+    ["approved script", "POST", `${base}/commands/execute`, { scriptVersionId: versionId }, { view: 403, operate: 409, full: 409 }],
+    ["inline script", "POST", `${base}/commands/execute`, { inlineScript: "id", name: "id" }, { view: 403, operate: 403, full: 409 }],
+    ["bulk run", "POST", `/api/scripts/${scriptId}/bulk-execute`, { scriptVersionId: versionId, name: "levels", tunnelIds: [sharedTunnel] }, { view: 403, operate: 202, full: 202 }],
+    ["cancel own", "POST", `${base}/command-executions/${own}/cancel`, undefined, { view: 403, operate: 409, full: 409 }],
+    ["cancel another's", "POST", `${base}/command-executions/${other}/cancel`, undefined, { view: 403, operate: 403, full: 409 }],
+    ["upload", "POST", `${base}/remote-files/uploads`, { folder: "/tmp", name: "a", size: 1 }, { view: 403, operate: 403, full: 409 }],
+    ["reconfigure", "PUT", `${base}/connectivity`, {}, { view: 403, operate: 403, full: 403 }]
+  ];
+  for (const level of ["view", "operate", "full"] as const) {
+    assert.equal((await grant(level)).statusCode, 200);
+    for (const [what, method, url, body, codes] of expected) {
+      const response = await call("sam", method, url, body);
+      assert.equal(response.statusCode, codes[level], `${what} with ${level}: ${response.body}`);
+    }
+    const tunnel = (await call("sam", "GET", base)).json().tunnel;
+    const listed = (await call("sam", "GET", "/api/tunnels")).json().tunnels[0];
+    for (const seen of [tunnel, listed]) {
+      assert.equal(seen.accessLevel, level);
+      assert.equal(seen.sshUrl, level === "full" ? "https://ssh.example" : null);
+      assert.deepEqual(seen.executionVariables, level === "view" ? {} : { SITE: "1" });
+    }
+    assert.equal("executionVariables" in (await call("sam", "GET", "/api/settings")).json().settings, level !== "view");
+    assert.equal((await call("sam", "GET", "/api/tunnels?minAccess=operate")).json().tunnels.length, level === "view" ? 0 : 1);
+    assert.equal((await call("sam", "GET", `${base}/command-executions/${other}/logs`)).json().canCancel, level === "full");
+    assert.equal((await call("sam", "GET", `${base}/command-executions/${own}/logs`)).json().canCancel, level !== "view");
+    // Their own unapproved text is as good as an inline script.
+    const tried = await call("sam", "POST", `${base}/commands/execute`, { scriptVersionId: draft });
+    assert.match(tried.json().error, level === "view" ? /Operate access/ : level === "operate" ? /not approved/ : /No command agent/);
+  }
+
+  // Selecting everything only targets what may be operated.
+  await grant("view", [{ tunnelId: hiddenTunnel, level: "operate" }]);
+  await pool.query("INSERT INTO enrollments(tunnel_id, token_hash, platform, status, expires_at) VALUES ($1, 'level-test-2', 'unix', 'installed', now())", [hiddenTunnel]);
+  const all = await call("sam", "POST", `/api/scripts/${scriptId}/bulk-execute`, { scriptVersionId: versionId, name: "all", selectAll: true });
+  assert.equal(all.json().selectedCount, 1, all.body);
+  assert.equal((await grant("owner")).statusCode, 400);
+  assert.equal((await grant("view", [{ tunnelId: sharedTunnel, level: "full" }])).statusCode, 400);
+  const users = (await call("root", "GET", "/api/users")).json().users as Array<{ username: string; tunnels: Array<{ tunnelId: string; level: string }> }>;
+  assert.deepEqual(new Set(users.find((user) => user.username === "sam")!.tunnels.map((item) => item.level)), new Set(["view", "operate"]));
+
+  await grant("full");
+  await pool.query("DELETE FROM enrollments WHERE token_hash LIKE 'level-test%'");
+  await pool.query("DELETE FROM managed_scripts WHERE id = $1", [scriptId]);
 });
 
 test("what staff change in the script library waits for an administrator", async () => {

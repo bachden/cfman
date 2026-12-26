@@ -1,3 +1,7 @@
+/** Each level includes the ones before it; administrators have "full" everywhere. */
+export type AccessLevel = "view" | "operate" | "full";
+export type TunnelGrant = { tunnelId: string; level: AccessLevel };
+
 export type UserRole = "owner" | "admin" | "staff";
 
 export type User = {
@@ -14,7 +18,7 @@ export type ManagedUser = User & {
   createdAt: string;
   lastLoginAt: string | null;
   /** The tunnels a staff member may reach; empty for anyone else, who reaches every one. */
-  tunnelIds: string[];
+  tunnels: TunnelGrant[];
 };
 
 export type ExecutionVariables = Record<string, string>;
@@ -160,6 +164,8 @@ export type TunnelPublication = {
 
 export type Tunnel = {
   id: string;
+  /** What the signed-in user may do on it. */
+  accessLevel: AccessLevel;
   tenantCode: string;
   tunnelCode: string;
   displayName: string;

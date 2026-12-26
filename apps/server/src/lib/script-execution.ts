@@ -26,6 +26,8 @@ export type ExecuteScriptOnTunnelInput = {
   argumentBindings?: ArgumentBindings | undefined;
   requestedBy: string | null;
   requestedVia: "web" | "mcp" | "automation";
+  // Lets the requester run their own version while it waits for approval.
+  allowOwnDraft?: boolean | undefined;
   // The automation run this execution belongs to, when a rule script asked
   // for it.
   automationRunId?: string | null | undefined;
@@ -85,8 +87,8 @@ export async function executeScriptOnTunnel(input: ExecuteScriptOnTunnelInput): 
     if (!managedScript) throw new ScriptExecutionError(404, "Script version not found");
     if (managedScript.archived_at) throw new ScriptExecutionError(409, `Script "${managedScript.name}" is archived`);
     // Whoever wrote a version can try it before it is approved, on one tunnel
-    // at a time and by hand, as they could with the same text inline.
-    const ownDraft = managedScript.review_status === "pending" && input.requestedVia !== "automation"
+    // at a time and by hand, where they could run the same text inline.
+    const ownDraft = input.allowOwnDraft && managedScript.review_status === "pending" && input.requestedVia !== "automation"
       && input.requestedBy !== null && managedScript.created_by === input.requestedBy;
     if (managedScript.review_status !== "approved" && !ownDraft) {
       throw new ScriptExecutionError(409, `Version ${managedScript.version} of "${managedScript.name}" is not approved`);

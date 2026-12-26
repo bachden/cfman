@@ -5,7 +5,7 @@ import { z } from "zod";
 import { writeAudit } from "../lib/audit.js";
 import { requireAdminSession } from "../lib/auth.js";
 import { pool, withTransaction } from "../lib/database.js";
-import { replaceTunnelAccess } from "../lib/staff-access.js";
+import { ACCESS_LEVELS, replaceTunnelAccess } from "../lib/staff-access.js";
 import { removeTwoFactor } from "../lib/two-factor.js";
 import type { AuthUser, UserRole } from "../types.js";
 
@@ -14,7 +14,10 @@ const username = z.string().trim().min(2).max(80)
 const newPassword = z.string().min(10).max(200);
 const assignableRole = z.enum(["admin", "staff"]);
 const createSchema = z.object({ username, password: newPassword, role: assignableRole });
-const accessSchema = z.object({ tunnelIds: z.array(z.string().uuid()).max(5_000) });
+const accessSchema = z.object({
+  tunnels: z.array(z.object({ tunnelId: z.string().uuid().toLowerCase(), level: z.enum(ACCESS_LEVELS) })).max(5_000)
+    .refine((grants) => new Set(grants.map((grant) => grant.tunnelId)).size === grants.length, "A tunnel can only be listed once")
+});
 const userParams = z.object({ id: z.string().uuid() });
 
 class UserError extends Error {
@@ -56,7 +59,7 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       `SELECT u.id, u.username, u.role, u.must_change_password AS "mustChangePassword", u.created_at AS "createdAt",
               EXISTS (SELECT 1 FROM user_two_factor f WHERE f.user_id = u.id AND f.enabled_at IS NOT NULL) AS "twoFactorEnabled",
               (SELECT max(l.created_at) FROM audit_logs l WHERE l.actor_user_id = u.id AND l.action = 'auth.login') AS "lastLoginAt",
-              COALESCE((SELECT jsonb_agg(a.tunnel_id) FROM staff_tunnel_access a WHERE a.user_id = u.id), '[]'::jsonb) AS "tunnelIds"
+              COALESCE((SELECT jsonb_agg(jsonb_build_object('tunnelId', a.tunnel_id, 'level', a.level)) FROM staff_tunnel_access a WHERE a.user_id = u.id), '[]'::jsonb) AS "tunnels"
          FROM users u
         ORDER BY array_position(ARRAY['owner', 'admin', 'staff'], u.role), lower(u.username)`
     );
@@ -162,8 +165,8 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
     const body = accessSchema.parse(request.body);
     await withTransaction(async (client) => {
       const target = await lockStaff(client, request.authUser!, id);
-      await replaceTunnelAccess(client, id, body.tunnelIds, request.authUser!.id);
-      await writeAudit({ actorUserId: request.authUser!.id, action: "user.access_updated", entityType: "user", entityId: id, details: { username: target.username, tunnelIds: body.tunnelIds }, ipAddress: request.ip }, client);
+      await replaceTunnelAccess(client, id, body.tunnels, request.authUser!.id);
+      await writeAudit({ actorUserId: request.authUser!.id, action: "user.access_updated", entityType: "user", entityId: id, details: { username: target.username, tunnels: body.tunnels }, ipAddress: request.ip }, client);
     });
     return { success: true };
   });

@@ -41,7 +41,7 @@ function requester(request: FastifyRequest) {
 }
 
 export async function remoteFileRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/api/tunnels/:id/remote-files", { preHandler: requireTunnelAccess }, async (request) => {
+  app.get("/api/tunnels/:id/remote-files", { preHandler: requireTunnelAccess("full") }, async (request) => {
     const { id } = tunnelParams.parse(request.params);
     const listing = await listRemoteFolder(id, listQuery.parse(request.query).path, requester(request));
     return {
@@ -56,7 +56,7 @@ export async function remoteFileRoutes(app: FastifyInstance): Promise<void> {
   // Both of these return once the machine has the file open, so a missing
   // file or a full disk is an ordinary error here rather than a broken
   // download later. The bytes then move through the URL they return.
-  app.post("/api/tunnels/:id/remote-files/downloads", { preHandler: requireTunnelAccess }, async (request, reply) => {
+  app.post("/api/tunnels/:id/remote-files/downloads", { preHandler: requireTunnelAccess("full") }, async (request, reply) => {
     const { id } = tunnelParams.parse(request.params);
     const body = downloadBody.parse(request.body);
     const relay = await prepareDownload(id, body.path, requester(request), body.limit);
@@ -64,7 +64,7 @@ export async function remoteFileRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(201).send({ name: relay.name, size: relay.size, fileSize: relay.fileSize, path, url: `${await getPublicBaseUrl()}${path}` });
   });
 
-  app.post("/api/tunnels/:id/remote-files/uploads", { preHandler: requireTunnelAccess }, async (request, reply) => {
+  app.post("/api/tunnels/:id/remote-files/uploads", { preHandler: requireTunnelAccess("full") }, async (request, reply) => {
     const { id } = tunnelParams.parse(request.params);
     const relay = await prepareUpload(id, uploadBody.parse(request.body), requester(request));
     const path = `/api/public/remote-files/transfers/${relay.clientToken}`;
@@ -73,7 +73,7 @@ export async function remoteFileRoutes(app: FastifyInstance): Promise<void> {
 
   // Nothing to send here: cfman streams the stored file by itself, and the
   // returned path reports how far it is.
-  app.post("/api/tunnels/:id/remote-files/uploads/from-storage", { preHandler: requireTunnelAccess }, async (request, reply) => {
+  app.post("/api/tunnels/:id/remote-files/uploads/from-storage", { preHandler: requireTunnelAccess("full") }, async (request, reply) => {
     const { id } = tunnelParams.parse(request.params);
     const relay = await sendStoredFile(id, storedBody.parse(request.body), requester(request));
     const path = `/api/public/remote-files/transfers/${relay.clientToken}`;

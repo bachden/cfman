@@ -63,6 +63,7 @@ export function TunnelDrawer({ tunnelId, tab, initialExpandEnrollmentId, initial
   const publicBaseUrl = settingsData?.settings.publicBaseUrl;
   const isCfmanSelf = currentTunnel ? isCfmanSelfTunnel(currentTunnel, publicBaseUrl) : false;
   const drawerHostPlatform = currentTunnel ? activeEnrollmentPlatform(currentTunnel) : null;
+  const fullAccess = currentTunnel?.accessLevel === "full";
   const sshRoutePublication = currentTunnel?.publications.find((publication) => publication.routes.some((route) => route.serviceUrl.startsWith("ssh://")));
   const sshRoute = sshRoutePublication?.routes.find((route) => route.serviceUrl.startsWith("ssh://"));
   const sshDirectRouteCommand = sshRoutePublication ? `ssh -o ProxyCommand="cloudflared access ssh --hostname ${sshRoutePublication.hostname}" ${currentTunnel?.sshUsername ?? "root"}@${sshRoutePublication.hostname}` : "";
@@ -228,7 +229,7 @@ export function TunnelDrawer({ tunnelId, tab, initialExpandEnrollmentId, initial
           <button className={tab === "overall" ? "active" : ""} type="button" onClick={() => onTabChange("overall")}>Overall</button>
           <button className={tab === "ingress" ? "active" : ""} type="button" onClick={() => onTabChange("ingress")}>Ingress routes</button>
           <button className={tab === "connect" ? "active" : ""} type="button" onClick={() => onTabChange("connect")}>Connect</button>
-          <button className={tab === "files" ? "active" : ""} type="button" onClick={() => onTabChange("files")}>File transfer</button>
+          {fullAccess && <button className={tab === "files" ? "active" : ""} type="button" onClick={() => onTabChange("files")}>File transfer</button>}
         </nav>
         {tab === "overall" && <div className="tunnel-drawer-tab">
           {currentTunnel.wafWarning && <div className="inline-alert"><AlertTriangle size={14} />WAF rule could not be applied for one or more routes - they're reachable without WAF protection: {currentTunnel.wafWarning}</div>}
@@ -275,7 +276,7 @@ export function TunnelDrawer({ tunnelId, tab, initialExpandEnrollmentId, initial
           {editingConnectivity ? <EditConnectivityPanel tunnel={currentTunnel} onClose={() => setEditingConnectivity(false)} /> : <section className="tunnel-drawer-section publication-summary"><header className="tunnel-section-heading"><div><h3>Published endpoints</h3><span>{currentTunnel.publications.length} hostname{currentTunnel.publications.length === 1 ? "" : "s"}</span></div>{isAdmin && <button className="button button-secondary" type="button" onClick={() => setEditingConnectivity(true)}><Settings2 size={15} />Edit connectivity</button>}</header>{currentTunnel.publications.map((publication) => <div className="publication-summary-item" key={publication.id}><div className="publication-summary-head"><code>{publication.hostname}</code>{isCfmanSelf && cfmanSelfPublication(currentTunnel, publicBaseUrl)?.id === publication.id && <><span className="cfman-self-tag" title="This tunnel is CFMan's own self-hosted target">CFMAN SELF</span>{isAdmin && <button className="button button-secondary button-small publication-reconcile-button" type="button" title="Check and fix CFMan's own remote-agent routes and merged WAF rule for this hostname" disabled={reconcileCfmanSelf.isPending} onClick={() => reconcileCfmanSelf.mutate()}><RefreshCw size={14} className={reconcileCfmanSelf.isPending ? "spin-icon" : undefined} />{reconcileCfmanSelf.isPending ? "Reconciling..." : "Reconcile"}</button>}</>}<StatusBadge status={publication.status} /></div>{publication.routes.map((route) => { const isSshRoute = route.serviceUrl.startsWith("ssh://"); return <div className="publication-route" key={route.id}><code>{route.path}</code><span>→</span><code>{route.kind === "command_agent" ? "CFMan command agent" : isSshRoute ? `SSH ${route.serviceUrl.replace("ssh://", "")}` : route.serviceUrl}</code><div className="publication-route-actions">{!isSshRoute && <button className="button button-secondary publication-verify-button" type="button" onClick={() => verify.mutate(route.id)} disabled={verify.isPending}><CheckCircle2 size={15} />{verify.isPending && verify.variables === route.id ? "Checking..." : "Verify endpoint"}</button>}{isAdmin && <button className={`button button-secondary publication-waf-button ${route.wafEnabled && route.wafRuleId ? "waf-active" : ""}`} type="button" title={route.wafEnabled && !route.wafRuleId ? "WAF policy is pending application" : "Manage route WAF"} onClick={() => setWafRoute(route)}><ShieldCheck size={15} />WAF</button>}</div></div>; })}</div>)}</section>}
         </div>}
         {tab === "connect" && <div className="tunnel-drawer-tab tunnel-connect-tab">
-          {drawerHostPlatform === "windows" && <section className="tunnel-drawer-section rdp-section">
+          {fullAccess && drawerHostPlatform === "windows" && <section className="tunnel-drawer-section rdp-section">
             <header className="tunnel-section-heading"><div><h3>Remote desktop</h3><span>{currentTunnel.rdpUrl ? new URL(currentTunnel.rdpUrl).hostname : "Browser RDP gateway"}</span></div><StatusBadge status={currentTunnel.rdpStatus} /></header>
             <div className="rdp-connection-row">
               <div className="rdp-connection-item"><span className="rdp-connection-label">Target</span><code className="rdp-connection-value" title={currentTunnel.rdpTargetIp ? `${currentTunnel.rdpTargetIp}:3389` : "Not enabled yet"}>{currentTunnel.rdpTargetIp ? `${currentTunnel.rdpTargetIp}:3389` : "Not enabled yet"}</code></div>
@@ -284,7 +285,7 @@ export function TunnelDrawer({ tunnelId, tab, initialExpandEnrollmentId, initial
             </div>
             {currentTunnel.rdpLastError && <div className="inline-alert">{currentTunnel.rdpLastError}</div>}
           </section>}
-          {drawerHostPlatform === "unix" && <section className="tunnel-drawer-section rdp-section ssh-section">
+          {fullAccess && drawerHostPlatform === "unix" && <section className="tunnel-drawer-section rdp-section ssh-section">
             <header className="tunnel-section-heading"><div><h3>SSH</h3><span>{currentTunnel.sshUrl ? new URL(currentTunnel.sshUrl).hostname : "Browser SSH gateway"}</span></div><StatusBadge status={currentTunnel.sshStatus} /></header>
             <div className="rdp-connection-row">
               <div className="rdp-connection-item"><span className="rdp-connection-label">Target</span><code className="rdp-connection-value" title={sshRoute ? `${currentTunnel.sshUsername ?? "root"}@${sshRoute.serviceUrl.replace("ssh://", "")}` : "Not enabled yet"}>{sshRoute ? `${currentTunnel.sshUsername ?? "root"}@${sshRoute.serviceUrl.replace("ssh://", "")}` : "Not enabled yet"}</code></div>
@@ -294,11 +295,12 @@ export function TunnelDrawer({ tunnelId, tab, initialExpandEnrollmentId, initial
             {sshRoutePublication && <div className="inline-note"><TerminalSquare size={14} /><span>Direct route, using whatever SSH key or password is already authorized on the target machine:<div className="inline-note-code-row"><code>{sshDirectRouteCommand}</code><CopyButton value={sshDirectRouteCommand} label="Copy SSH command" iconOnly /></div></span></div>}
             {currentTunnel.sshLastError && <div className="inline-alert">{currentTunnel.sshLastError}</div>}
           </section>}
-          {!drawerHostPlatform && <div className="inline-note"><ShieldCheck size={15} />Remote desktop or SSH access appears here automatically once a Windows or Linux enrollment finishes installing.</div>}
+          {!fullAccess && <div className="inline-note"><ShieldCheck size={15} />{currentTunnel.accessLevel === "operate" ? "You have Operate access to this tunnel: you can run approved scripts. Inline scripts, file transfer, and remote desktop or SSH need Full access." : "You have View access to this tunnel: you can see its state and what ran on it. Running scripts needs Operate access."}</div>}
+          {fullAccess && !drawerHostPlatform && <div className="inline-note"><ShieldCheck size={15} />Remote desktop or SSH access appears here automatically once a Windows or Linux enrollment finishes installing.</div>}
           {currentTunnel.commandAgent ? <CommandExecutionPanel tunnel={currentTunnel} focusExecutionId={initialExecutionId ?? null} /> : <div className="inline-alert">This tunnel does not have a command agent endpoint.</div>}
         </div>}
         {tab === "files" && <div className="tunnel-drawer-tab">
-          {currentTunnel.commandAgent && drawerHostPlatform
+          {!fullAccess ? <div className="inline-note"><ShieldCheck size={15} />File transfer needs Full access to this tunnel.</div> : currentTunnel.commandAgent && drawerHostPlatform
             ? <FileTransferPanel tunnel={currentTunnel} />
             : <div className="inline-note"><ShieldCheck size={15} />File transfer needs an installed enrollment and a command agent route on this tunnel.</div>}
         </div>}
@@ -678,6 +680,8 @@ function CommandExecutionPanel({ tunnel, focusExecutionId }: { tunnel: Tunnel; f
   const [executeConfirmOpen, setExecuteConfirmOpen] = useState(false);
   const [argumentBindings, setArgumentBindings] = useState<ArgumentBindings>({});
   const hostPlatform = activeEnrollmentPlatform(tunnel);
+  const canRun = tunnel.accessLevel !== "view";
+  const fullAccess = tunnel.accessLevel === "full";
   const historyPageSize = 10;
   const historyParams = new URLSearchParams({ page: String(historyPage), pageSize: String(historyPageSize) });
   if (focusedExecutionId) historyParams.set("executionId", focusedExecutionId);
@@ -692,7 +696,7 @@ function CommandExecutionPanel({ tunnel, focusExecutionId }: { tunnel: Tunnel; f
   const { data: scriptData } = useQuery({
     queryKey: ["scripts", "command-agent", hostPlatform],
     queryFn: () => api.get<{ scripts: ManagedScriptSummary[] }>(`/api/scripts?${new URLSearchParams({ ...(hostPlatform ? { platform: hostPlatform } : {}), pageSize: "100" })}`),
-    enabled: Boolean(hostPlatform)
+    enabled: canRun && Boolean(hostPlatform)
   });
   const { data: selectedScriptData } = useQuery({
     queryKey: ["script-detail", selectedScriptId],
@@ -700,15 +704,15 @@ function CommandExecutionPanel({ tunnel, focusExecutionId }: { tunnel: Tunnel; f
     enabled: Boolean(selectedScriptId)
   });
   const selectedScript = selectedScriptData?.script;
-  // Approved versions, and the user's own that still wait for approval: the
+  // Approved versions, and with full access the user's own that still wait for approval: the
   // server refuses to run any other. The newest approved one is the default.
-  const runnableVersions = useMemo(() => (selectedScript?.versions ?? []).filter((version) => version.reviewStatus === "approved" || (version.reviewStatus === "pending" && version.createdById === userId)), [selectedScript, userId]);
+  const runnableVersions = useMemo(() => (selectedScript?.versions ?? []).filter((version) => version.reviewStatus === "approved" || (fullAccess && version.reviewStatus === "pending" && version.createdById === userId)), [fullAccess, selectedScript, userId]);
   const defaultVersion = runnableVersions.find((version) => version.reviewStatus === "approved") ?? runnableVersions[0];
   const selectedScriptVersion = runnableVersions.find((version) => version.id === selectedVersionId) ?? defaultVersion;
   const { data: resolvedVariableData, isLoading: variablesLoading, isError: variablesErrored, error: variablesError, refetch: refetchVariables } = useQuery({
     queryKey: ["resolved-execution-variables", tunnel.id, executionMode, selectedVersionId],
     queryFn: () => api.post<{ arguments: ScriptArgument[]; availableVariables: ExecutionVariables; sources: Record<string, string> }>(`/api/tunnels/${tunnel.id}/execution-variables/resolve`, executionMode === "saved" ? { scriptVersionId: selectedVersionId } : {}),
-    enabled: executionMode === "inline" || Boolean(selectedVersionId)
+    enabled: canRun && (executionMode === "inline" || Boolean(selectedVersionId))
   });
   const scriptOptions = scriptData?.scripts ?? [];
   const pickerOptions = scriptOptions.map((script) => ({ value: script.id, label: `${script.name} · ${script.platform}` }));
@@ -778,7 +782,7 @@ function CommandExecutionPanel({ tunnel, focusExecutionId }: { tunnel: Tunnel; f
         queryClient.invalidateQueries({ queryKey: ["scripts"] }),
         queryClient.invalidateQueries({ queryKey: ["script-detail", created.id] })
       ]);
-      toast.success(isAdmin ? "Quick script created" : "Script sent for approval. You can already run it here");
+      toast.success(isAdmin ? "Quick script created" : fullAccess ? "Script sent for approval. You can already run it here" : "Script sent for approval");
     },
     onError: (error) => toast.error(error instanceof Error ? error.message : "Unable to create script")
   });
@@ -848,10 +852,10 @@ function CommandExecutionPanel({ tunnel, focusExecutionId }: { tunnel: Tunnel; f
     <section className="command-agent-panel">
       <header><div><h3>Command agent</h3><code>{agent.endpoint}</code></div><StatusBadge status={agent.status} /></header>
       {agent.lastError && <div className="inline-alert">{agent.lastError}</div>}
-      {!hostPlatform ? <div className="inline-alert">An active enrollment is required before running a script.</div> : <>
+      {canRun && (!hostPlatform ? <div className="inline-alert">An active enrollment is required before running a script.</div> : <>
         <div className="command-mode-toggle" role="tablist" aria-label="Script source">
           <button type="button" role="tab" aria-selected={executionMode === "saved"} className={executionMode === "saved" ? "active" : ""} onClick={() => setExecutionMode("saved")}>Saved script</button>
-          <button type="button" role="tab" aria-selected={executionMode === "inline"} className={executionMode === "inline" ? "active" : ""} onClick={() => setExecutionMode("inline")}>Inline script</button>
+          {fullAccess && <button type="button" role="tab" aria-selected={executionMode === "inline"} className={executionMode === "inline" ? "active" : ""} onClick={() => setExecutionMode("inline")}>Inline script</button>}
         </div>
         {executionMode === "saved" ? <div className="command-saved-script">
           <div className="command-script-picker">
@@ -868,7 +872,7 @@ function CommandExecutionPanel({ tunnel, focusExecutionId }: { tunnel: Tunnel; f
           <ScriptEditor value={inlineContent} language={inlineLanguage} height="220px" onChange={setInlineContent} />
         </div>}
         <div className="command-execution-controls"><ArgumentSummary argumentsList={executionMode === "saved" ? resolvedVariableData?.arguments ?? [] : inlineArguments} data={resolvedVariableData} loading={variablesLoading} error={variablesError} /><button className="button button-primary command-execute-button" type="button" disabled={!canExecute} onClick={() => { setArgumentBindings({}); setExecuteConfirmOpen(true); }}><TerminalSquare size={15} />Execute script</button></div>
-      </>}
+      </>)}
       <div className="command-execution-history"><header><h4>Execution history</h4><div className="command-history-head-actions"><ExecutionStatsSummary stats={historySummary} /><span>{historyPagination?.total ?? 0} run{historyPagination?.total === 1 ? "" : "s"}</span><button className="icon-button" type="button" title="Refresh execution history" aria-label="Refresh execution history" disabled={refreshHistory.isPending} onClick={() => refreshHistory.mutate()}><RefreshCw size={14} className={refreshHistory.isPending ? "spin-icon" : undefined} /></button></div></header>{focusedExecutionId && <div className="execution-focus-note"><span>Showing one execution opened from an automation run.</span><button className="button button-secondary button-small" type="button" onClick={() => { setFocusedExecutionId(null); setHistoryPage(1); }}>Show full history</button></div>}<div className="execution-history-filters"><label className="execution-history-search"><Search size={14} /><input type="search" value={historySearch} onChange={(event) => setHistorySearch(event.target.value)} placeholder="Search script, description, tunnel, tenant, or code" aria-label="Search tunnel execution history" /></label><label><span>From</span><input type="datetime-local" step="60" value={historyFrom} onChange={(event) => setHistoryFrom(event.target.value)} aria-label="Filter tunnel execution history from time" /></label><label><span>To</span><input type="datetime-local" step="60" value={historyTo} onChange={(event) => setHistoryTo(event.target.value)} aria-label="Filter tunnel execution history to time" /></label></div>{executions.length ? executions.map((execution: TunnelCommandExecution) => {
         const enrollment = execution.enrollmentId ? enrollmentById.get(execution.enrollmentId) : undefined;
         const environment = enrollment ? enrollmentEnvironment(enrollment) : "Enrollment unavailable";
@@ -885,7 +889,7 @@ function CommandExecutionPanel({ tunnel, focusExecutionId }: { tunnel: Tunnel; f
         const isSaving = saveInlineExecution.isPending && saveInlineExecution.variables?.id === execution.id;
         const executionLanguage = execution.language ?? (execution.platform === "windows" ? "powershell" : "bash");
         const executionTime = execution.startedAt ?? execution.createdAt;
-        return <details className={`command-execution command-execution-${execution.status}`} key={execution.id} open={expandedExecutionId === execution.id} onToggle={(event) => { if (event.currentTarget.open) setExpandedExecutionId(execution.id); else if (expandedExecutionId === execution.id) setExpandedExecutionId(null); }}><summary><span className="command-execution-summary-main"><StatusBadge status={execution.status} label={statusLabel} />{isBulk && <span className="command-execution-source-tag">bulk</span>}{isAi && <span className="command-execution-source-tag">AI</span>}{isAutomation && <span className="command-execution-source-tag">automation</span>}<span className="command-execution-script-identity">{isInline ? <><span className="command-execution-source-tag">inline</span><strong className="command-execution-inline-name">{inlineName}</strong></> : managedScriptId ? <button className="command-execution-script-link" type="button" onClick={(event) => { event.preventDefault(); event.stopPropagation(); openScriptDrawer(managedScriptId, managedVersion); }}>{scriptLabel}</button> : <strong>{scriptLabel}</strong>}</span><span className="host-identity" title={environment}><HostPlatformIcon environment={enrollment?.environment} platform={enrollment?.platform} osName={enrollment?.hostInfo.osName} /><code>{computerName}</code></span></span><span className="command-execution-timing"><time>{new Date(executionTime).toLocaleString()}</time><code>{execution.elapsedMs !== null ? `${execution.elapsedMs} ms` : execution.status}</code></span></summary>{expandedExecutionId === execution.id && <div className="command-execution-body">{(isInline || (isBulk && managedScriptId && execution.bulkExecutionId) || (isAdmin && isAutomation && execution.automationRuleId)) && <div className="command-execution-actions">{isInline && <button className="button button-secondary button-small" type="button" disabled={isSaving} onClick={() => saveInlineExecution.mutate(execution)}><Save size={14} />{isSaving ? "Saving..." : "Save script"}</button>}{isBulk && managedScriptId && execution.bulkExecutionId && <button className="button button-secondary button-small" type="button" onClick={() => openScriptDrawer(managedScriptId, managedVersion, { bulkRunId: execution.bulkExecutionId! })}><Layers3 size={14} />Open bulk run details</button>}{isAdmin && isAutomation && execution.automationRuleId && <button className="button button-secondary button-small" type="button" title={`Open ${execution.automationRuleName ?? "the automation rule"} on the run that dispatched this execution`} onClick={() => openAutomationRuleDrawer(execution.automationRuleId!, { runId: execution.automationRunId ?? undefined })}><Workflow size={14} />Open automation rule{execution.automationRunSequence === null || execution.automationRunSequence === undefined ? "" : ` · run #${execution.automationRunSequence}`}</button>}</div>}<ScriptEditor value={execution.script} language={executionLanguage} height="200px" readOnly compactLineNumberGutter /><ExecutionLog tunnelId={tunnel.id} execution={execution} /></div>}</details>;
+        return <details className={`command-execution command-execution-${execution.status}`} key={execution.id} open={expandedExecutionId === execution.id} onToggle={(event) => { if (event.currentTarget.open) setExpandedExecutionId(execution.id); else if (expandedExecutionId === execution.id) setExpandedExecutionId(null); }}><summary><span className="command-execution-summary-main"><StatusBadge status={execution.status} label={statusLabel} />{isBulk && <span className="command-execution-source-tag">bulk</span>}{isAi && <span className="command-execution-source-tag">AI</span>}{isAutomation && <span className="command-execution-source-tag">automation</span>}<span className="command-execution-script-identity">{isInline ? <><span className="command-execution-source-tag">inline</span><strong className="command-execution-inline-name">{inlineName}</strong></> : managedScriptId ? <button className="command-execution-script-link" type="button" onClick={(event) => { event.preventDefault(); event.stopPropagation(); openScriptDrawer(managedScriptId, managedVersion); }}>{scriptLabel}</button> : <strong>{scriptLabel}</strong>}</span><span className="host-identity" title={environment}><HostPlatformIcon environment={enrollment?.environment} platform={enrollment?.platform} osName={enrollment?.hostInfo.osName} /><code>{computerName}</code></span></span><span className="command-execution-timing"><time>{new Date(executionTime).toLocaleString()}</time><code>{execution.elapsedMs !== null ? `${execution.elapsedMs} ms` : execution.status}</code></span></summary>{expandedExecutionId === execution.id && <div className="command-execution-body">{(isInline || (isBulk && managedScriptId && execution.bulkExecutionId) || (isAdmin && isAutomation && execution.automationRuleId)) && <div className="command-execution-actions">{isInline && canRun && <button className="button button-secondary button-small" type="button" disabled={isSaving} onClick={() => saveInlineExecution.mutate(execution)}><Save size={14} />{isSaving ? "Saving..." : "Save script"}</button>}{isBulk && managedScriptId && execution.bulkExecutionId && <button className="button button-secondary button-small" type="button" onClick={() => openScriptDrawer(managedScriptId, managedVersion, { bulkRunId: execution.bulkExecutionId! })}><Layers3 size={14} />Open bulk run details</button>}{isAdmin && isAutomation && execution.automationRuleId && <button className="button button-secondary button-small" type="button" title={`Open ${execution.automationRuleName ?? "the automation rule"} on the run that dispatched this execution`} onClick={() => openAutomationRuleDrawer(execution.automationRuleId!, { runId: execution.automationRunId ?? undefined })}><Workflow size={14} />Open automation rule{execution.automationRunSequence === null || execution.automationRunSequence === undefined ? "" : ` · run #${execution.automationRunSequence}`}</button>}</div>}<ScriptEditor value={execution.script} language={executionLanguage} height="200px" readOnly compactLineNumberGutter /><ExecutionLog tunnelId={tunnel.id} execution={execution} /></div>}</details>;
       }) : <div className="quiet-empty">No scripts have been executed for this tunnel.</div>}{historyPagination && historyPagination.totalPages > 1 && <div className="command-history-pagination"><button className="icon-button" type="button" title="Previous execution page" aria-label="Previous execution page" disabled={historyPagination.page <= 1} onClick={() => { setExpandedExecutionId(null); setHistoryPage((page) => Math.max(1, page - 1)); }}><ChevronLeft size={15} /></button><span>Page {historyPagination.page} of {historyPagination.totalPages}</span><button className="icon-button" type="button" title="Next execution page" aria-label="Next execution page" disabled={historyPagination.page >= historyPagination.totalPages} onClick={() => { setExpandedExecutionId(null); setHistoryPage((page) => page + 1); }}><ChevronRight size={15} /></button></div>}</div>
     </section>
     <Modal open={quickCreateOpen} title="Create new script" onClose={() => setQuickCreateOpen(false)} width="wide">
