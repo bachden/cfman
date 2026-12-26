@@ -664,6 +664,8 @@ export function createAutomationContext(options: AutomationContextOptions) {
         argumentBindings: request.argumentBindings,
         requestedBy: options.requestedBy,
         requestedVia: "automation",
+        // Only an administrator writes automation rules.
+        mayUseSecrets: true,
         automationRunId: options.automationRunId
       });
       const executionId = execution.response.executionId as string;

@@ -22,6 +22,8 @@ export type ManagedUser = User & {
 };
 
 export type ExecutionVariables = Record<string, string>;
+/** The variables of one scope, and which of them staff may use but not read. */
+export type VariableSet = { variables: ExecutionVariables; secrets: string[] };
 
 // Tunnel identity values the server injects into every execution. A script that
 // declares an argument under one of these names replaces it for that run, so
@@ -92,11 +94,12 @@ export type FolderListing = {
   entries: StorageEntry[];
 };
 
-/** Staff only receive publicBaseUrl, configured, branding, fileStorage, mcp, and, once they were given a tunnel, executionVariables. */
+/** Staff only receive publicBaseUrl, configured, branding, fileStorage, mcp, and, once they were given a tunnel to run scripts on, executionVariables and secretVariables. */
 export type AppSettings = {
   publicBaseUrl: string;
   configured: boolean;
   executionVariables: ExecutionVariables;
+  secretVariables: string[];
   branding: Branding;
   fileStorage: FileStorageInfo;
   mcp: {
@@ -123,6 +126,7 @@ export type Zone = {
   softTunnelLimit: number;
   tunnelCount: number;
   executionVariables: ExecutionVariables;
+  secretVariables: string[];
 };
 
 export type CloudflareAccount = {
@@ -139,6 +143,7 @@ export type CloudflareAccount = {
   lastError: string | null;
   zones: Zone[];
   executionVariables: ExecutionVariables;
+  secretVariables: string[];
 };
 
 export type TunnelRoute = {
@@ -202,6 +207,7 @@ export type Tunnel = {
   sshLastError: string | null;
   publications: TunnelPublication[];
   executionVariables: ExecutionVariables;
+  secretVariables: string[];
   enrollments?: TunnelEnrollment[];
   commandExecutions?: TunnelCommandExecution[];
   commandAgent?: {
@@ -277,6 +283,7 @@ export type TunnelEnrollment = {
   unenrolledAt: string | null;
   logCount: number;
   executionVariables: ExecutionVariables;
+  secretVariables: string[];
   hostInfo: {
     osName?: string;
     osVersion?: string;

@@ -1,6 +1,7 @@
-import { Check, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Check, Lock, LockOpen, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useState } from "react";
-import { TUNNEL_BUILT_IN_VARIABLES, type ArgumentBindings, type ExecutionVariables, type ScriptArgument } from "../types";
+import { TUNNEL_BUILT_IN_VARIABLES, type ArgumentBindings, type ExecutionVariables, type ScriptArgument, type VariableSet } from "../types";
+import { useCurrentUser } from "./CurrentUser";
 import { FieldHelp } from "./FieldHelp";
 
 // Mirrors the server's expansion rule (apps/server/src/lib/execution-variables.ts)
@@ -30,125 +31,73 @@ export function nextVariableName(variables: ExecutionVariables): string {
   return `VARIABLE_${index}`;
 }
 
-export function AddVariableButton({ variables, onChange, small = false }: { variables: ExecutionVariables; onChange: (variables: ExecutionVariables) => void; small?: boolean }) {
-  return <button className={`button button-secondary${small ? " button-small" : ""}`} type="button" onClick={() => onChange({ ...variables, [nextVariableName(variables)]: "" })}><Plus size={14} />Variable</button>;
+export function AddVariableButton({ value, onChange, small = false }: { value: VariableSet; onChange: (value: VariableSet) => void; small?: boolean }) {
+  return <button className={`button button-secondary${small ? " button-small" : ""}`} type="button" onClick={() => onChange({ ...value, variables: { ...value.variables, [nextVariableName(value.variables)]: "" } })}><Plus size={14} />Variable</button>;
 }
 
-// A saved variable (one already present in savedVariables, the persisted
-// value this editor was opened with) starts collapsed to a read-only label
-// with an Edit button, so a long list of already-configured values reads
-// cleanly. A variable added this session (not yet saved) has no persisted
-// identity to collapse to, so it's always shown as an editable row.
-export function ExecutionVariablesEditor({
-  variables,
-  savedVariables,
-  onChange,
-  builtIns = []
-}: {
-  variables: ExecutionVariables;
-  savedVariables: ExecutionVariables;
-  onChange: (variables: ExecutionVariables) => void;
+export function SecretToggle({ name, secret, onChange }: { name: string; secret: boolean; onChange: (secret: boolean) => void }) {
+  const label = secret ? `${name} is secret: staff can run scripts that use it but not read it` : `Make ${name} secret, so staff cannot read it`;
+  return <button className={`icon-button variable-secret-toggle${secret ? " active" : ""}`} type="button" aria-pressed={secret} title={label} aria-label={`Secret ${name}`} onClick={() => onChange(!secret)}>{secret ? <Lock size={14} /> : <LockOpen size={14} />}</button>;
+}
+
+type VariableRow = { name: string; value: string; secret: boolean };
+
+// A saved variable (one already present in `saved`, the persisted state this
+// editor was opened with) starts collapsed to a read-only label with an Edit
+// button, so a long list of already-configured values reads cleanly. A
+// variable added this session (not yet saved) has no persisted identity to
+// collapse to, so it's always shown as an editable row.
+export function ExecutionVariablesEditor({ value: current, saved, onChange, builtIns = [] }: {
+  value: VariableSet;
+  saved: VariableSet;
+  onChange: (value: VariableSet) => void;
   builtIns?: string[];
 }) {
-  const [editingNames, setEditingNames] = useState<Set<string>>(new Set());
-  // The value a row held when it was opened, so cancelling can put it back.
+  // What each open row held when it was opened, so cancelling can put it back.
   // Keyed by the row's current name, which moves when the row is renamed.
-  const [snapshots, setSnapshots] = useState<Map<string, { name: string; value: string }>>(new Map());
-  const entries = Object.entries(variables);
-  const rename = (oldName: string, nextName: string) => {
-    const normalized = nextName.toUpperCase();
-    onChange(Object.fromEntries(entries.map(([name, value]) => [name === oldName ? normalized : name, value])));
-    setEditingNames((current) => {
-      if (!current.has(oldName)) return current;
-      const next = new Set(current);
-      next.delete(oldName);
-      next.add(normalized);
-      return next;
-    });
-    setSnapshots((current) => {
-      const snapshot = current.get(oldName);
-      if (!snapshot) return current;
-      const next = new Map(current);
-      next.delete(oldName);
-      next.set(normalized, snapshot);
-      return next;
-    });
+  const [open, setOpen] = useState<Map<string, VariableRow>>(new Map());
+  const rows: VariableRow[] = Object.entries(current.variables).map(([name, value]) => ({ name, value, secret: current.secrets.includes(name) }));
+  const emit = (next: VariableRow[]) => onChange({
+    variables: Object.fromEntries(next.map((row) => [row.name, row.value])),
+    secrets: next.filter((row) => row.secret).map((row) => row.name)
+  });
+  const replace = (name: string, next: VariableRow) => emit(rows.map((row) => row.name === name ? next : row));
+  const close = (name: string) => setOpen((entries) => { const next = new Map(entries); next.delete(name); return next; });
+  const edit = (row: VariableRow, patch: Partial<VariableRow>) => {
+    const next = { ...row, ...patch };
+    replace(row.name, next);
+    const opened = open.get(row.name);
+    if (opened && next.name !== row.name) setOpen((entries) => { const moved = new Map(entries); moved.delete(row.name); return moved.set(next.name, opened); });
   };
-  const startEditing = (name: string) => {
-    setEditingNames((current) => new Set(current).add(name));
-    setSnapshots((current) => new Map(current).set(name, { name, value: variables[name] ?? "" }));
+  const remove = (name: string) => { emit(rows.filter((row) => row.name !== name)); close(name); };
+  // A row that was never saved has nothing to restore to, so cancelling drops it.
+  const cancel = (name: string) => {
+    const opened = open.get(name);
+    if (!opened) return remove(name);
+    replace(name, opened);
+    close(name);
   };
-  // Cancel restores the opened value, including a name that was edited. A row
-  // that was never saved has nothing to restore to, so cancelling drops it.
-  const cancelEditing = (name: string) => {
-    const snapshot = snapshots.get(name);
-    if (snapshot) {
-      onChange(Object.fromEntries(entries.map(([entryName, value]) => entryName === name ? [snapshot.name, snapshot.value] : [entryName, value])));
-    } else {
-      onChange(Object.fromEntries(entries.filter(([entryName]) => entryName !== name)));
-    }
-    setEditingNames((current) => {
-      const next = new Set(current);
-      next.delete(name);
-      if (snapshot) next.delete(snapshot.name);
-      return next;
-    });
-    setSnapshots((current) => {
-      if (!current.has(name)) return current;
-      const next = new Map(current);
-      next.delete(name);
-      return next;
-    });
-  };
-  const remove = (name: string) => {
-    onChange(Object.fromEntries(entries.filter(([entryName]) => entryName !== name)));
-    setEditingNames((current) => {
-      if (!current.has(name)) return current;
-      const next = new Set(current);
-      next.delete(name);
-      return next;
-    });
-    setSnapshots((current) => {
-      if (!current.has(name)) return current;
-      const next = new Map(current);
-      next.delete(name);
-      return next;
-    });
-  };
-  const stopEditing = (name: string) => {
-    setEditingNames((current) => {
-      if (!current.has(name)) return current;
-      const next = new Set(current);
-      next.delete(name);
-      return next;
-    });
-    setSnapshots((current) => {
-      if (!current.has(name)) return current;
-      const next = new Map(current);
-      next.delete(name);
-      return next;
-    });
-  };
-  if (!entries.length) return <div className="quiet-empty">No variables configured at this scope.</div>;
+  if (!rows.length) return <div className="quiet-empty">No variables configured at this scope.</div>;
   return <div className="execution-variable-editor">
     <div className="execution-variable-row execution-variable-row-header" aria-hidden="true"><span>Name</span><span>Value</span><span /></div>
-    <div className="execution-variable-list">{entries.map(([name, value], index) => {
+    <div className="execution-variable-list">{rows.map((row, index) => {
+      const { name, value, secret } = row;
       const isBuiltIn = builtIns.includes(name);
-      const isSaved = name in savedVariables;
-      const isEditing = editingNames.has(name) || !isSaved;
-      if (!isEditing) return <div className="execution-variable-row execution-variable-row-display" key={index}>
+      const isSaved = name in saved.variables;
+      if (!open.has(name) && isSaved) return <div className="execution-variable-row execution-variable-row-display" key={index}>
         <code className="execution-variable-name-label">{name}</code>
-        <span className="execution-variable-value-label">{value || "—"}</span>
+        <span className="execution-variable-value-label">{secret ? "Secret" : value || "—"}</span>
         <div className="execution-variable-row-actions">
-          <button className="icon-button" type="button" title={`Edit ${name}`} aria-label={`Edit ${name}`} onClick={() => startEditing(name)}><Pencil size={14} /></button>
+          <button className="icon-button" type="button" title={`Edit ${name}`} aria-label={`Edit ${name}`} onClick={() => setOpen((entries) => new Map(entries).set(name, row))}><Pencil size={14} /></button>
         </div>
       </div>;
-      return <div className="execution-variable-row" key={index} onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); cancelEditing(name); } }}>
-        <input className="mono-input" value={name} disabled={isBuiltIn} onChange={(event) => rename(name, event.target.value)} aria-label={`Variable name ${name}`} />
-        <input value={value} onChange={(event) => onChange({ ...variables, [name]: event.target.value })} aria-label={`Value for ${name}`} />
+      return <div className="execution-variable-row" key={index} onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); cancel(name); } }}>
+        <input className="mono-input" value={name} disabled={isBuiltIn} onChange={(event) => edit(row, { name: event.target.value.toUpperCase() })} aria-label={`Variable name ${name}`} />
+        <input value={value} onChange={(event) => edit(row, { value: event.target.value })} aria-label={`Value for ${name}`} />
         <div className="execution-variable-row-actions">
-          {isSaved && <button className="icon-button" type="button" title={`Done editing ${name}`} aria-label={`Done editing ${name}`} onClick={() => stopEditing(name)}><Check size={14} /></button>}
-          <button className="icon-button" type="button" title={`Cancel editing ${name} (Esc)`} aria-label={`Cancel editing ${name}`} onClick={() => cancelEditing(name)}><X size={14} /></button>
+          <SecretToggle name={name} secret={secret} onChange={(next) => edit(row, { secret: next })} />
+          {open.has(name) && <button className="icon-button" type="button" title={`Done editing ${name}`} aria-label={`Done editing ${name}`} onClick={() => close(name)}><Check size={14} /></button>}
+          <button className="icon-button" type="button" title={`Cancel editing ${name} (Esc)`} aria-label={`Cancel editing ${name}`} onClick={() => cancel(name)}><X size={14} /></button>
           <button className="icon-button account-delete" type="button" title={`Remove ${name}`} aria-label={`Remove ${name}`} disabled={isBuiltIn} onClick={() => remove(name)}><Trash2 size={15} /></button>
         </div>
       </div>;
@@ -273,6 +222,10 @@ export function missingRequiredArgumentNames(
     .map((argument) => argument.name);
 }
 
+function variableOptionLabel(name: string, sources: Record<string, string> | undefined, secrets: string[]): string {
+  return `${name}${sources?.[name] ? ` · ${sources[name]}` : ""}${secrets.includes(name) ? " · secret" : ""}`;
+}
+
 // Lets an operator decide, per declared argument, how it gets its value for
 // one run: a literal custom value, or a mapping to one of the tunnel's
 // resolved environment variables. Script arguments and environment variables
@@ -283,6 +236,7 @@ export function ArgumentBindingsEditor({
   onChange,
   availableVariables,
   sources,
+  secrets = [],
   variesPerTunnelNames = []
 }: {
   argumentsList: ScriptArgument[];
@@ -290,12 +244,15 @@ export function ArgumentBindingsEditor({
   onChange: (bindings: ArgumentBindings) => void;
   availableVariables: ExecutionVariables;
   sources?: Record<string, string>;
+  secrets?: string[];
   variesPerTunnelNames?: string[];
 }) {
+  const { isAdmin } = useCurrentUser();
   const variableNames = Object.keys(availableVariables).sort();
+  const selectable = isAdmin ? variableNames : variableNames.filter((name) => !secrets.includes(name));
   if (!argumentsList.length) return <div className="quiet-empty">This script has no declared arguments.</div>;
   const requiredNames = argumentsList.filter((argument) => argument.required).map((argument) => argument.name);
-  const missingNames = missingRequiredArgumentNames(argumentsList, bindings, availableVariables, variesPerTunnelNames);
+  const missingNames = missingRequiredArgumentNames(argumentsList, bindings, availableVariables, [...variesPerTunnelNames, ...secrets]);
   return <section className="argument-bindings-editor">
     <header>
       <h3>Script arguments</h3>
@@ -316,20 +273,23 @@ export function ArgumentBindingsEditor({
     </div>
     <div className="argument-binding-list">{argumentsList.map((argument) => {
       const binding = bindings[argument.name] ?? { type: "custom" as const, value: argument.defaultValue };
+      const usesSecret = argumentVariesPerTunnel(argument, bindings, secrets);
       const variesPerTunnel = argumentVariesPerTunnel(argument, bindings, variesPerTunnelNames);
       const effectiveValue = effectiveArgumentValue(argument, bindings, availableVariables);
       return <div className="argument-binding-row" key={argument.name}>
         <span className="field-label argument-binding-label">{argument.name}{argument.required && <small className="argument-binding-required-flag"> · required</small>}</span>
         <div className="argument-binding-type" role="radiogroup" aria-label={`Value source for ${argument.name}`}>
           <label><input type="radio" name={`argument-binding-type-${argument.name}`} checked={binding.type === "custom"} onChange={() => onChange({ ...bindings, [argument.name]: { type: "custom", value: argument.defaultValue } })} />Custom</label>
-          <label><input type="radio" name={`argument-binding-type-${argument.name}`} checked={binding.type === "variable"} disabled={!variableNames.length} onChange={() => onChange({ ...bindings, [argument.name]: { type: "variable", variable: variableNames[0] ?? "" } })} />Variable</label>
+          <label><input type="radio" name={`argument-binding-type-${argument.name}`} checked={binding.type === "variable"} disabled={!selectable.length} onChange={() => onChange({ ...bindings, [argument.name]: { type: "variable", variable: selectable[0] ?? "" } })} />Variable</label>
         </div>
         {binding.type === "variable"
           ? <select value={binding.variable} onChange={(event) => onChange({ ...bindings, [argument.name]: { type: "variable", variable: event.target.value } })} aria-label={`Variable for ${argument.name}`}>
-              {variableNames.map((name) => <option key={name} value={name}>{name}{sources?.[name] ? ` · ${sources[name]}` : ""}</option>)}
+              {variableNames.map((name) => <option key={name} value={name} disabled={!selectable.includes(name)}>{variableOptionLabel(name, sources, secrets)}</option>)}
             </select>
           : <input value={binding.value} placeholder={argument.description || undefined} onChange={(event) => onChange({ ...bindings, [argument.name]: { type: "custom", value: event.target.value } })} aria-label={`Custom value for ${argument.name}`} />}
-        {variesPerTunnel
+        {usesSecret
+          ? <span className="argument-binding-preview argument-binding-preview-hint">Secret value</span>
+          : variesPerTunnel
           ? <span className="argument-binding-preview argument-binding-preview-hint">Resolved per tunnel</span>
           : <code className="argument-binding-preview mono" title="Effective value at execution time">{effectiveValue || "—"}</code>}
       </div>;
@@ -350,21 +310,25 @@ export function InlineArgumentsEditor({
   argumentsList,
   onChange,
   availableVariables,
-  sources
+  sources,
+  secrets = []
 }: {
   argumentsList: ScriptArgument[];
   onChange: (argumentsList: ScriptArgument[]) => void;
   availableVariables: ExecutionVariables;
   sources?: Record<string, string>;
+  secrets?: string[];
 }) {
+  const { isAdmin } = useCurrentUser();
   // Whether each row shows a free-text custom value or a variable picker.
   // Purely a display choice - inferred as "variable" the moment a row's
   // value is a single bare/braced reference, so switching modes never loses
   // or duplicates what the operator already typed.
   const [customModes, setCustomModes] = useState<Set<string>>(new Set());
   const variableNames = Object.keys(availableVariables).sort();
+  const selectable = isAdmin ? variableNames : variableNames.filter((name) => !secrets.includes(name));
   const requiredNames = argumentsList.filter((argument) => argument.required).map((argument) => argument.name);
-  const missingNames = missingRequiredArgumentNames(argumentsList, {}, availableVariables);
+  const missingNames = missingRequiredArgumentNames(argumentsList, {}, availableVariables, secrets);
   const modeFor = (argument: ScriptArgument): "custom" | "variable" => {
     if (customModes.has(argument.name)) return "custom";
     const referenced = referencedVariableNames(argument.defaultValue);
@@ -403,15 +367,17 @@ export function InlineArgumentsEditor({
           <input className={`mono-input${shadowsBuiltIn ? " input-warning" : ""}`} value={argument.name} onChange={(event) => update(index, { name: event.target.value.toUpperCase() })} aria-label={`Argument name ${index + 1}`} />
           <div className="argument-binding-type" role="radiogroup" aria-label={`Value source for ${argument.name}`}>
             <label><input type="radio" name={`inline-argument-type-${index}`} checked={mode === "custom"} onChange={() => setCustomModes((current) => new Set(current).add(argument.name))} />Custom</label>
-            <label><input type="radio" name={`inline-argument-type-${index}`} checked={mode === "variable"} disabled={!variableNames.length} onChange={() => { setCustomModes((current) => { const next = new Set(current); next.delete(argument.name); return next; }); update(index, { defaultValue: variableNames.length ? `$${variableNames[0]}` : "" }); }} />Variable</label>
+            <label><input type="radio" name={`inline-argument-type-${index}`} checked={mode === "variable"} disabled={!selectable.length} onChange={() => { setCustomModes((current) => { const next = new Set(current); next.delete(argument.name); return next; }); update(index, { defaultValue: selectable.length ? `$${selectable[0]}` : "" }); }} />Variable</label>
           </div>
           {mode === "variable"
             ? <select value={referencedVariableNames(argument.defaultValue)[0] ?? ""} onChange={(event) => update(index, { defaultValue: `$${event.target.value}` })} aria-label={`Variable for ${argument.name}`}>
-                {variableNames.map((name) => <option key={name} value={name}>{name}{sources?.[name] ? ` · ${sources[name]}` : ""}</option>)}
+                {variableNames.map((name) => <option key={name} value={name} disabled={!selectable.includes(name)}>{variableOptionLabel(name, sources, secrets)}</option>)}
               </select>
             : <input value={argument.defaultValue} onChange={(event) => update(index, { defaultValue: event.target.value })} aria-label={`Value for ${argument.name}`} placeholder="Custom value" />}
           <label className="inline-argument-required"><input type="checkbox" checked={argument.required} onChange={(event) => update(index, { required: event.target.checked })} />Required</label>
-          <code className="argument-binding-preview mono" title="Effective value at execution time">{effectiveValue || "—"}</code>
+          {argumentVariesPerTunnel(argument, {}, secrets)
+            ? <span className="argument-binding-preview argument-binding-preview-hint">Secret value</span>
+            : <code className="argument-binding-preview mono" title="Effective value at execution time">{effectiveValue || "—"}</code>}
           <button className="icon-button account-delete" type="button" title={`Remove ${argument.name}`} aria-label={`Remove ${argument.name}`} onClick={() => remove(index)}><Trash2 size={15} /></button>
         </div>;
       })}</div>

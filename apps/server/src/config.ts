@@ -2,7 +2,7 @@ import dotenv from "dotenv";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
-dotenv.config({ path: fileURLToPath(new URL("../../../.env", import.meta.url)) });
+dotenv.config({ path: fileURLToPath(new URL("../../../.env", import.meta.url)), quiet: true });
 
 const booleanFromString = z.preprocess((value) => {
   if (typeof value === "string") return value.toLowerCase() === "true";

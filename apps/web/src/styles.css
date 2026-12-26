@@ -692,12 +692,13 @@ tbody tr:hover td { background: #fbfcfb; }
 .inline-argument-row select:focus, .inline-argument-row input:focus { border-color: var(--green); box-shadow: 0 0 0 3px rgba(8, 127, 91, .1); }
 .inline-argument-required { display: flex; align-items: center; gap: 6px; color: #445047; font-size: 9px; font-weight: 700; white-space: nowrap; }
 .inline-argument-required input { width: 15px; height: 15px; margin: 0; accent-color: var(--green); cursor: pointer; }
-.execution-variable-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 112px; align-items: center; gap: 8px; }
+.execution-variable-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 148px; align-items: center; gap: 8px; }
 .execution-variable-row-header span { color: var(--muted); font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: .02em; }
 .execution-variable-row input { width: 100%; height: 36px; padding: 0 10px; color: var(--ink); background: white; border: 1px solid var(--line-strong); border-radius: 5px; outline: none; font-size: 12px; font-weight: 450; }
 .execution-variable-row input:disabled { color: #829087; background: #eef2ef; border-color: #d2dad4; cursor: not-allowed; opacity: 1; -webkit-text-fill-color: #829087; }
 .execution-variable-row input:focus { border-color: var(--green); box-shadow: 0 0 0 3px rgba(8, 127, 91, .1); }
 .execution-variable-row-display { min-height: 36px; }
+.variable-secret-toggle.active { color: var(--green); }
 .execution-variable-name-label { color: var(--muted); font-size: 12px; font-weight: 450; overflow-wrap: anywhere; }
 .execution-variable-value-label { color: var(--ink); font-size: 12px; font-weight: 450; overflow-wrap: anywhere; }
 .execution-variable-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 2px; }

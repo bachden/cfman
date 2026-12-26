@@ -184,7 +184,13 @@ Staff bulk runs only target the tunnels they have at least Operate access to, an
 
 The file store is open to every user: staff can browse, upload, rename, and delete anything in it. Only an admin can change the upload limit or send a stored file to a notification channel.
 
-With Operate access staff can map any variable that applies to a tunnel, global and account variables included, to a script argument, and so read its value.
+With Operate access staff can map any variable that applies to a tunnel, global and account variables included, to a script argument, and so read its value. Mark a variable as secret, with the lock beside its value, to prevent that:
+
+- Staff see its name but not its value, and cannot map it to an argument. The same goes for a variable whose value contains `$NAME` of a secret one.
+- An approved script still receives it when an argument's default value refers to it.
+- Run history shows `••••••` for arguments that used it. Marking a variable also masks the runs already recorded.
+
+This does not hide what a script prints, and a machine that receives the value has it: someone with Full access there can get to it.
 
 Every user can create MCP tokens for themselves. A token has the rights of its user, follows their role when it changes, and stops working when they are deleted or an admin resets their password. No token can manage users or create tokens.
 

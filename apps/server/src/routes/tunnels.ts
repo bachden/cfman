@@ -10,7 +10,7 @@ import { cloudflaredVersionNumber } from "../lib/cloudflared-release.js";
 import { describeComponents } from "../lib/component-upgrades.js";
 import { pool, withTransaction } from "../lib/database.js";
 import { initialReview } from "../lib/script-review.js";
-import { ACCESS_LEVELS, allows, appendTunnelAccess, limitTunnel, tunnelAccessLevel, tunnelAccessLevels, type AccessLevel } from "../lib/staff-access.js";
+import { ACCESS_LEVELS, allows, isStaff, appendTunnelAccess, limitTunnel, tunnelAccessLevel, tunnelAccessLevels, type AccessLevel } from "../lib/staff-access.js";
 import { appendNameFilter, nameFilterFields, validateNameFilter } from "../lib/name-filter.js";
 import { decryptSecret, encryptSecret } from "../lib/security.js";
 import { reconfigureTunnel } from "../lib/provisioning.js";
@@ -22,7 +22,8 @@ import { synchronizeAccount } from "./accounts.js";
 import { createOpaqueToken, hashToken } from "../lib/security.js";
 import { selectZone, slugifyLabel } from "../lib/tunnels.js";
 import { automaticUnenrollmentScript, cancelCommandExecution, createCommandExecution, executeTunnelScript, getCommandAgentConfig, ensureCommandAgentToken, COMMAND_AGENT_SERVICE_URL } from "../lib/command-agent.js";
-import { argumentBindingsSchema, applyScriptArguments, describeArgumentValueSources, executionVariablesSchema, resolveArgumentValues, resolveAvailableVariablesForTunnel, scriptArgumentsSchema, type ExecutionVariables, type ScriptArgument } from "../lib/execution-variables.js";
+import { saveScopeVariables, variablesUpdateSchema, withoutSecretValues } from "../lib/secret-variables.js";
+import { argumentBindingsSchema, applyScriptArguments, describeArgumentValueSources, resolveArgumentValues, resolveAvailableVariablesForTunnel, scriptArgumentsSchema, type ExecutionVariables, type ScriptArgument } from "../lib/execution-variables.js";
 import { executeScriptOnTunnel, ScriptExecutionError } from "../lib/script-execution.js";
 
 const serviceUrlSchema = z.string().url().refine((value) => value.startsWith("http://") || value.startsWith("https://") || value.startsWith("ssh://"), {
@@ -563,6 +564,7 @@ const enrollmentsJson = `COALESCE((
     'lastError', e.last_error,
     'hostInfo', e.host_info,
     'executionVariables', e.execution_variables,
+    'secretVariables', e.secret_variables,
     'unenrollStatus', CASE
       WHEN e.unenrolled_at IS NOT NULL THEN 'unenrolled'
       WHEN e.unenroll_last_error IS NOT NULL THEN 'failed'
@@ -764,7 +766,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
     const limitParameter = values.length + 1;
     const offsetParameter = values.length + 2;
     const result = await pool.query(`
-      SELECT s.id, s.tenant_code AS "tenantCode", s.tunnel_code AS "tunnelCode", s.display_name AS "displayName", s.execution_variables AS "executionVariables",
+      SELECT s.id, s.tenant_code AS "tenantCode", s.tunnel_code AS "tunnelCode", s.display_name AS "displayName", s.execution_variables AS "executionVariables", s.secret_variables AS "secretVariables",
              s.origin_url AS "originUrl", s.hostname, s.cf_tunnel_id AS "cfTunnelId", s.cf_tunnel_name AS "cfTunnelName",
              s.cf_tunnel_status AS "cfTunnelStatus", ${onboardingStatusExpression} AS "onboardingStatus",
              latest_enrollment.status AS "latestEnrollmentStatus",
@@ -791,7 +793,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
     `, pageValues);
     const levels = await tunnelAccessLevels(request.authUser!, result.rows.map((row) => row.id));
     return {
-      tunnels: result.rows.map((row) => limitTunnel(withComponents(row), levels.get(row.id) ?? "view")),
+      tunnels: result.rows.map((row) => limitTunnel(withComponents(row), levels.get(row.id) ?? "view", isStaff(request.authUser!))),
       pagination: {
         page: query.page,
         pageSize: query.pageSize,
@@ -804,7 +806,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/tunnels/:id", { preHandler: requireTunnelAccess("view") }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const result = await pool.query(`
-      SELECT s.id, s.tenant_code AS "tenantCode", s.tunnel_code AS "tunnelCode", s.display_name AS "displayName", s.execution_variables AS "executionVariables",
+      SELECT s.id, s.tenant_code AS "tenantCode", s.tunnel_code AS "tunnelCode", s.display_name AS "displayName", s.execution_variables AS "executionVariables", s.secret_variables AS "secretVariables",
              s.origin_url AS "originUrl", s.hostname, s.cf_tunnel_id AS "cfTunnelId", s.cf_tunnel_name AS "cfTunnelName",
              s.cf_tunnel_status AS "cfTunnelStatus", ${onboardingStatusExpression} AS "onboardingStatus",
              latest_enrollment.status AS "latestEnrollmentStatus",
@@ -830,7 +832,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
        WHERE s.id = $1
     `, [id]);
     if (!result.rowCount) return reply.code(404).send({ error: "Tunnel not found" });
-    return { tunnel: limitTunnel(withComponents(result.rows[0]), await tunnelAccessLevel(request.authUser!, id) ?? "view") };
+    return { tunnel: limitTunnel(withComponents(result.rows[0]), await tunnelAccessLevel(request.authUser!, id) ?? "view", isStaff(request.authUser!)) };
   });
 
   app.get("/api/tunnels/:id/enrollments", { preHandler: requireAdmin }, async (request, reply) => {
@@ -859,7 +861,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
                 CASE WHEN e.platform = 'windows' THEN 'windows' WHEN e.platform IS NOT NULL THEN 'unix' ELSE null END AS platform,
                 e.platform AS environment, e.created_at AS "createdAt", e.expires_at AS "expiresAt",
                 e.claimed_at AS "claimedAt", e.installed_at AS "installedAt", e.last_error AS "lastError",
-                e.host_info AS "hostInfo", e.execution_variables AS "executionVariables",
+                e.host_info AS "hostInfo", e.execution_variables AS "executionVariables", e.secret_variables AS "secretVariables",
                 CASE
                   WHEN e.unenrolled_at IS NOT NULL THEN 'unenrolled'
                   WHEN e.unenroll_last_error IS NOT NULL THEN 'failed'
@@ -1616,6 +1618,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
         arguments: body.arguments,
         argumentBindings: body.argumentBindings,
         allowOwnDraft: full,
+        mayUseSecrets: !isStaff(request.authUser!),
         requestedBy: request.authUser!.id,
         requestedVia: request.authUser!.sessionId === null ? "mcp" : "web"
       });
@@ -1642,7 +1645,8 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
     }
     try {
       const available = await resolveAvailableVariablesForTunnel(id);
-      return { arguments: argumentsList, availableVariables: available.variables, sources: available.sources };
+      const variables = isStaff(request.authUser!) ? withoutSecretValues(available.variables, available.secrets) : available.variables;
+      return { arguments: argumentsList, availableVariables: variables, sources: available.sources, secrets: [...available.secrets] };
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unable to resolve available variables";
       return reply.code(message === "Tunnel not found" ? 404 : 409).send({ error: message });
@@ -1651,29 +1655,22 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
 
   app.put("/api/tunnels/:id/execution-variables", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
-    const body = z.object({ variables: executionVariablesSchema }).parse(request.body);
-    const result = await pool.query(
-      "UPDATE tunnels SET execution_variables = $1, updated_at = now() WHERE id = $2 RETURNING display_name",
-      [body.variables, id]
-    );
-    if (!result.rowCount) return reply.code(404).send({ error: "Tunnel not found" });
-    await writeAudit({ actorUserId: request.authUser!.id, action: "tunnel.execution_variables_updated", entityType: "tunnel", entityId: id, details: { variableNames: Object.keys(body.variables) } });
-    return { variables: body.variables };
+    const body = variablesUpdateSchema.parse(request.body);
+    const found = await pool.query("SELECT 1 FROM tunnels WHERE id = $1", [id]);
+    if (!found.rowCount) return reply.code(404).send({ error: "Tunnel not found" });
+    const saved = await withTransaction((client) => saveScopeVariables(client, "tunnel", id, body));
+    await writeAudit({ actorUserId: request.authUser!.id, action: "tunnel.execution_variables_updated", entityType: "tunnel", entityId: id, details: { variableNames: Object.keys(saved.variables), secretNames: saved.secrets } });
+    return saved;
   });
 
   app.put("/api/tunnels/:tunnelId/enrollments/:enrollmentId/execution-variables", { preHandler: requireAdmin }, async (request, reply) => {
     const { tunnelId, enrollmentId } = z.object({ tunnelId: z.string().uuid(), enrollmentId: z.string().uuid() }).parse(request.params);
-    const body = z.object({ variables: executionVariablesSchema }).parse(request.body);
-    const result = await pool.query(
-      `UPDATE enrollments
-          SET execution_variables = $1, updated_at = now()
-        WHERE id = $2 AND tunnel_id = $3
-        RETURNING NULLIF(host_info->>'machineName', '') AS "computerName"`,
-      [body.variables, enrollmentId, tunnelId]
-    );
-    if (!result.rowCount) return reply.code(404).send({ error: "Enrollment not found" });
-    await writeAudit({ actorUserId: request.authUser!.id, action: "enrollment.execution_variables_updated", entityType: "enrollment", entityId: enrollmentId, details: { tunnelId, variableNames: Object.keys(body.variables) } });
-    return { variables: body.variables };
+    const body = variablesUpdateSchema.parse(request.body);
+    const found = await pool.query("SELECT 1 FROM enrollments WHERE id = $1 AND tunnel_id = $2", [enrollmentId, tunnelId]);
+    if (!found.rowCount) return reply.code(404).send({ error: "Enrollment not found" });
+    const saved = await withTransaction((client) => saveScopeVariables(client, "computer", enrollmentId, body));
+    await writeAudit({ actorUserId: request.authUser!.id, action: "enrollment.execution_variables_updated", entityType: "enrollment", entityId: enrollmentId, details: { tunnelId, variableNames: Object.keys(saved.variables), secretNames: saved.secrets } });
+    return saved;
   });
 
   app.post("/api/tunnels/:tunnelId/commands/executions/:executionId/save-script", { preHandler: requireTunnelAccess("operate") }, async (request, reply) => {
@@ -1805,7 +1802,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
     }
     await ensureCloudflareManRemoteAgentRoutes(publicHostname);
     const created = await pool.query(`
-      SELECT s.id, s.tenant_code AS "tenantCode", s.tunnel_code AS "tunnelCode", s.display_name AS "displayName", s.execution_variables AS "executionVariables",
+      SELECT s.id, s.tenant_code AS "tenantCode", s.tunnel_code AS "tunnelCode", s.display_name AS "displayName", s.execution_variables AS "executionVariables", s.secret_variables AS "secretVariables",
              s.origin_url AS "originUrl", s.hostname, s.cf_tunnel_id AS "cfTunnelId", s.cf_tunnel_name AS "cfTunnelName",
              s.cf_tunnel_status AS "cfTunnelStatus", s.onboarding_status AS "onboardingStatus",
              s.rdp_status AS "rdpStatus", s.rdp_target_ip::text AS "rdpTargetIp",

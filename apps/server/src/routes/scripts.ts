@@ -5,6 +5,7 @@ import { accessError, requireAdmin, requireAdminSession, requireUser } from "../
 import { createCommandExecution, executeTunnelScript, getCommandAgentConfig } from "../lib/command-agent.js";
 import { pool, withTransaction } from "../lib/database.js";
 import { appendNameFilter, nameFilterFields, validateNameFilter } from "../lib/name-filter.js";
+import { assertNoSecretArguments, maskSecretArguments } from "../lib/secret-variables.js";
 import { argumentBindingsSchema, applyScriptArguments, describeArgumentValueSources, resolveArgumentValues, resolveAvailableVariablesForTunnels, scriptArgumentsSchema } from "../lib/execution-variables.js";
 import { allows, appendTunnelAccess, isStaff, tunnelAccessCondition, tunnelAccessLevels } from "../lib/staff-access.js";
 import { archiveScript, initialReview, latestApprovedVersionJoin, lockActiveScript, restoreScript, reviewRequest, reviewVersion, updateScriptDetails } from "../lib/script-review.js";
@@ -751,6 +752,15 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     } catch (error) {
       return reply.code(409).send({ error: error instanceof Error ? error.message : "Unable to resolve available variables" });
     }
+    if (isStaff(request.authUser!)) {
+      try {
+        for (const { secrets } of availableByTunnel.values()) {
+          assertNoSecretArguments({ argumentsList: scriptArguments, bindings: body.argumentBindings, secrets }, true);
+        }
+      } catch (error) {
+        return reply.code(409).send({ error: error instanceof Error ? error.message : "Invalid argument bindings" });
+      }
+    }
     const run = await withTransaction(async (client) => {
       const inserted = await client.query(
         `INSERT INTO script_bulk_executions(saved_script_id, saved_script_version_id, name, description, timeout_ms, requested_by, argument_overrides, requested_via)
@@ -766,9 +776,11 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
       const available = availableByTunnel.get(target.id);
       if (!available) continue;
       let argumentValues: ReturnType<typeof resolveArgumentValues>;
+      let recordedValues: ReturnType<typeof resolveArgumentValues>;
       let argumentSources: ReturnType<typeof describeArgumentValueSources>;
       try {
         argumentValues = resolveArgumentValues(scriptArguments, available.variables, body.argumentBindings);
+        recordedValues = maskSecretArguments(argumentValues, { argumentsList: scriptArguments, bindings: body.argumentBindings, secrets: available.secrets });
         argumentSources = describeArgumentValueSources(scriptArguments, available.sources, body.argumentBindings);
       } catch (error) {
         const execution = await createCommandExecution({
@@ -806,7 +818,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
         scriptPlatform: version.platform,
         scriptLanguage: version.language,
         scriptVersion: version.version,
-        environmentVariables: argumentValues,
+        environmentVariables: recordedValues,
         argumentSources,
         bulkExecutionId: run.id,
         requestedVia

@@ -8,7 +8,8 @@ import { FILE_HELPER_DOCS } from "../lib/storage/script-helpers.js";
 import { FILE_STORAGE_SCRIPT_VARIABLES } from "../lib/storage/index.js";
 import { uploadCommand } from "../lib/remote-files/client-commands.js";
 import { DEFAULT_UPLOAD_URL_SECONDS, MAX_UPLOAD_URL_SECONDS } from "../lib/storage/upload-urls.js";
-import { argumentBindingsSchema, executionVariablesSchema, scriptArgumentsSchema } from "../lib/execution-variables.js";
+import { variablesUpdateSchema } from "../lib/secret-variables.js";
+import { argumentBindingsSchema, scriptArgumentsSchema } from "../lib/execution-variables.js";
 import { requireMcpAuth } from "../lib/auth.js";
 
 type ToolShape = z.ZodRawShape;
@@ -529,7 +530,7 @@ function createMcpServer(app: FastifyInstance, token: string): McpServer {
     const { tunnelId, ...body } = args;
     return withEncodingWarning(callApi(app, token, "POST", `/api/tunnels/${tunnelId}/commands/execute`, body), args.inlineScript);
   });
-  registerApiTool(server, app, token, "cfman_resolve_execution_variables", "List every environment variable available to a tunnel (global, account, zone, tunnel, active-computer scopes, and built-in identity values) along with the script's declared arguments, without running anything or applying any mapping. Script arguments and environment variables are independent until an operator explicitly binds an argument to one of these variable names via argumentBindings on cfman_execute_script / cfman_bulk_execute_script; an argument with no binding uses its own declared default value instead.", {
+  registerApiTool(server, app, token, "cfman_resolve_execution_variables", "List every environment variable available to a tunnel (global, account, zone, tunnel, active-computer scopes, and built-in identity values) along with the script's declared arguments, without running anything or applying any mapping. `secrets` names the secret ones, whose value is empty for staff. Script arguments and environment variables are independent until an operator explicitly binds an argument to one of these variable names via argumentBindings on cfman_execute_script / cfman_bulk_execute_script; an argument with no binding uses its own declared default value instead.", {
     tunnelId: z.string().uuid(),
     scriptVersionId: z.string().uuid().optional().describe("Omit for inline scripts, which have no declared arguments")
   }, (args) => {
@@ -610,11 +611,11 @@ function createMcpServer(app: FastifyInstance, token: string): McpServer {
     publicBaseUrl: z.string().min(1)
   }, (args) => callApi(app, token, "PUT", "/api/settings", args));
   registerApiTool(server, app, token, "cfman_update_global_execution_variables", "Replace the global environment variables inherited by every script execution.", {
-    variables: executionVariablesSchema
+    ...variablesUpdateSchema.shape
   }, (args) => callApi(app, token, "PUT", "/api/settings/execution-variables", args));
   registerApiTool(server, app, token, "cfman_update_account_execution_variables", "Replace environment variables inherited by tunnels assigned to one Cloudflare account.", {
     accountId: z.string().uuid(),
-    variables: executionVariablesSchema
+    ...variablesUpdateSchema.shape
   }, (args) => {
     const { accountId, ...body } = args;
     return callApi(app, token, "PUT", `/api/accounts/${accountId}/execution-variables`, body);
@@ -622,14 +623,14 @@ function createMcpServer(app: FastifyInstance, token: string): McpServer {
   registerApiTool(server, app, token, "cfman_update_zone_execution_variables", "Replace environment variables inherited by tunnels assigned to one zone.", {
     accountId: z.string().uuid(),
     zoneId: z.string().uuid(),
-    variables: executionVariablesSchema
+    ...variablesUpdateSchema.shape
   }, (args) => {
     const { accountId, zoneId, ...body } = args;
     return callApi(app, token, "PUT", `/api/accounts/${accountId}/zones/${zoneId}/execution-variables`, body);
   });
   registerApiTool(server, app, token, "cfman_update_tunnel_execution_variables", "Replace environment variables inherited by executions for one tunnel.", {
     tunnelId: z.string().uuid(),
-    variables: executionVariablesSchema
+    ...variablesUpdateSchema.shape
   }, (args) => {
     const { tunnelId, ...body } = args;
     return callApi(app, token, "PUT", `/api/tunnels/${tunnelId}/execution-variables`, body);
@@ -637,7 +638,7 @@ function createMcpServer(app: FastifyInstance, token: string): McpServer {
   registerApiTool(server, app, token, "cfman_update_computer_execution_variables", "Replace environment variables for the computer represented by one enrollment. These variables apply while that enrollment is the tunnel's active computer.", {
     tunnelId: z.string().uuid(),
     enrollmentId: z.string().uuid(),
-    variables: executionVariablesSchema
+    ...variablesUpdateSchema.shape
   }, (args) => {
     const { tunnelId, enrollmentId, ...body } = args;
     return callApi(app, token, "PUT", `/api/tunnels/${tunnelId}/enrollments/${enrollmentId}/execution-variables`, body);

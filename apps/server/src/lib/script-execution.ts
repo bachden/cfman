@@ -4,6 +4,7 @@ import { createCommandExecution, executeTunnelScript, getCommandAgentConfig } fr
 import { pool } from "./database.js";
 import { fileStorageScriptVariables } from "./storage/index.js";
 import { withFileHelpers } from "./storage/script-helpers.js";
+import { assertNoSecretArguments, maskSecretArguments } from "./secret-variables.js";
 import {
   applyScriptArguments,
   describeArgumentValueSources,
@@ -26,6 +27,8 @@ export type ExecuteScriptOnTunnelInput = {
   argumentBindings?: ArgumentBindings | undefined;
   requestedBy: string | null;
   requestedVia: "web" | "mcp" | "automation";
+  // Whether the requester may map a secret variable to an argument.
+  mayUseSecrets: boolean;
   // Lets the requester run their own version while it waits for approval.
   allowOwnDraft?: boolean | undefined;
   // The automation run this execution belongs to, when a rule script asked
@@ -73,6 +76,7 @@ export async function executeScriptOnTunnel(input: ExecuteScriptOnTunnelInput): 
   let scriptLanguage: "powershell" | "bash" | "sh";
   let scriptId: string | null;
   let scriptArguments: ScriptArgument[] = [];
+  let approvedDefaults = false;
   let resolvedTimeoutMs = input.timeoutMs ?? 60_000;
   if (input.scriptVersionId) {
     const scriptVersionResult = await pool.query(
@@ -105,6 +109,7 @@ export async function executeScriptOnTunnel(input: ExecuteScriptOnTunnelInput): 
     scriptPlatform = managedScript.platform;
     scriptLanguage = managedScript.language;
     scriptArguments = scriptArgumentsSchema.parse(managedScript.arguments);
+    approvedDefaults = managedScript.review_status === "approved";
     resolvedTimeoutMs = input.timeoutMs ?? managedScript.defaultTimeoutMs;
   } else {
     const inlineLanguage = input.language ?? (enrollmentPlatform === "windows" ? "powershell" : "bash");
@@ -128,11 +133,15 @@ export async function executeScriptOnTunnel(input: ExecuteScriptOnTunnelInput): 
   if (!agent) throw new ScriptExecutionError(409, "No command agent route is configured for this tunnel");
   let argumentValues: ExecutionVariables;
   let argumentSources: ReturnType<typeof describeArgumentValueSources>;
+  let recordedValues: ExecutionVariables;
   let resolvedVariables: ExecutionVariables;
   try {
     const available = await resolveAvailableVariablesForTunnel(tunnelId);
     resolvedVariables = available.variables;
+    const use = { argumentsList: scriptArguments, bindings: argumentBindings, secrets: available.secrets };
+    if (!input.mayUseSecrets) assertNoSecretArguments(use, approvedDefaults);
     argumentValues = resolveArgumentValues(scriptArguments, available.variables, argumentBindings);
+    recordedValues = maskSecretArguments(argumentValues, use);
     argumentSources = describeArgumentValueSources(scriptArguments, available.sources, argumentBindings);
   } catch (error) {
     throw new ScriptExecutionError(409, error instanceof Error ? error.message : "Unable to resolve script arguments");
@@ -164,7 +173,7 @@ export async function executeScriptOnTunnel(input: ExecuteScriptOnTunnelInput): 
     scriptPlatform,
     scriptLanguage,
     scriptVersion,
-    environmentVariables: argumentValues,
+    environmentVariables: recordedValues,
     argumentSources,
     inlineArguments: scriptType === "inline" ? scriptArguments : undefined,
     requestedVia: input.requestedVia,

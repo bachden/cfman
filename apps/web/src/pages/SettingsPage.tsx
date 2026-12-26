@@ -9,7 +9,8 @@ import { FieldHelp } from "../components/FieldHelp";
 import { InlineEdit, InlineField } from "../components/InlineEdit";
 import { PageHeader } from "../components/PageHeader";
 import { BRAND_ICON_COMPONENTS, BRAND_ICON_OPTIONS } from "../components/brand-icons";
-import type { AppSettings, Branding, ExecutionVariables, FileStorageInfo } from "../types";
+import { SecretToggle } from "../components/ExecutionVariablesEditor";
+import type { AppSettings, Branding, FileStorageInfo, VariableSet } from "../types";
 
 // Mirrors MIN_UPLOAD_MB / MAX_UPLOAD_MB on the server so the input bounds the
 // value before a request that would only be rejected.
@@ -45,7 +46,7 @@ export function SettingsPage() {
       {id === "access" && <PublicAccessPanel settings={settings} />}
       {id === "branding" && <BrandingPanel branding={settings.branding} />}
       {id === "files" && <FileStoragePanel fileStorage={settings.fileStorage} />}
-      {id === "variables" && <VariablesPanel variables={settings.executionVariables} />}
+      {id === "variables" && <VariablesPanel variables={settings.executionVariables} secrets={settings.secretVariables} />}
       {id === "mcp" && <McpServerPanel mcp={settings.mcp} />}
     </section>)}
   </div>;
@@ -179,9 +180,9 @@ function McpServerPanel({ mcp }: { mcp: AppSettings["mcp"] }) {
   </>;
 }
 
-type VariableDraft = { name: string; value: string; remove: boolean };
+type VariableDraft = { name: string; value: string; secret: boolean; remove: boolean };
 
-function VariablesPanel({ variables }: { variables: ExecutionVariables }) {
+function VariablesPanel({ variables, secrets }: VariableSet) {
   const queryClient = useQueryClient();
   const [adding, setAdding] = useState(false);
   // Saved like branding: one row on top of the stored set, one save at a time.
@@ -200,7 +201,9 @@ function VariablesPanel({ variables }: { variables: ExecutionVariables }) {
           ? entries.map(([entryName, value]) => entryName === previousName ? [name, draft.value] : [entryName, value])
           : [...entries, [name, draft.value]];
       }
-      return api.put<{ variables: ExecutionVariables }>("/api/settings/execution-variables", { variables: Object.fromEntries(next) });
+      const nextSecrets = settings.secretVariables.filter((entry) => entry !== previousName && entry !== name);
+      if (draft.secret && !draft.remove) nextSecrets.push(name);
+      return api.put<VariableSet>("/api/settings/execution-variables", { variables: Object.fromEntries(next), secrets: nextSecrets });
     },
     onSuccess: async (_data, { draft }) => {
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
@@ -212,17 +215,17 @@ function VariablesPanel({ variables }: { variables: ExecutionVariables }) {
     <header><span><Braces size={19} /></span><div className="settings-heading-copy"><h2>Global environment variables</h2><small>Inherited by every saved and inline script execution. Account, zone, tunnel, computer, and run overrides take precedence.</small></div><button className="button button-secondary button-small" type="button" disabled={adding} onClick={() => setAdding(true)}><Plus size={14} />Variable</button></header>
     <div className="inline-variable-list">
       {!entries.length && !adding && <div className="quiet-empty">No variables configured at this scope.</div>}
-      {entries.map(([name, value]) => <VariableRow key={name} name={name} value={value} onSave={(draft) => save.mutateAsync({ previousName: name, draft })} />)}
-      {adding && <VariableRow name={null} value="" onSave={(draft) => save.mutateAsync({ previousName: null, draft })} onClose={() => setAdding(false)} />}
+      {entries.map(([name, value]) => <VariableRow key={name} name={name} value={value} secret={secrets.includes(name)} onSave={(draft) => save.mutateAsync({ previousName: name, draft })} />)}
+      {adding && <VariableRow name={null} value="" secret={false} onSave={(draft) => save.mutateAsync({ previousName: null, draft })} onClose={() => setAdding(false)} />}
     </div>
   </>;
 }
 
-function VariableRow({ name, value, onSave, onClose }: { name: string | null; value: string; onSave: (draft: VariableDraft) => Promise<unknown>; onClose?: () => void }) {
+function VariableRow({ name, value, secret, onSave, onClose }: { name: string | null; value: string; secret: boolean; onSave: (draft: VariableDraft) => Promise<unknown>; onClose?: () => void }) {
   return <InlineEdit
     label={name ?? "new variable"}
-    value={{ name: name ?? "", value, remove: false }}
-    display={<span className="inline-variable"><code>{name}</code><span>{value || "—"}</span></span>}
+    value={{ name: name ?? "", value, secret, remove: false }}
+    display={<span className="inline-variable"><code>{name}</code><span>{secret ? "Secret" : value || "—"}</span></span>}
     defaultOpen={name === null}
     onSave={onSave}
     onClose={onClose}
@@ -232,6 +235,7 @@ function VariableRow({ name, value, onSave, onClose }: { name: string | null; va
       : <div className="inline-variable">
         <input className="mono-input" aria-label="Variable name" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value.toUpperCase() })} pattern="[A-Z_][A-Z0-9_]*" title="Letters, digits and underscores, not starting with a digit" placeholder="NAME" required />
         <div><input aria-label="Variable value" value={draft.value} onChange={(event) => setDraft({ ...draft, value: event.target.value })} placeholder="Value" />
+          <SecretToggle name={draft.name || "variable"} secret={draft.secret} onChange={(next) => setDraft({ ...draft, secret: next })} />
           {name !== null && <button className="icon-button account-delete" type="button" title={`Remove ${name}`} aria-label={`Remove ${name}`} onClick={() => setDraft({ ...draft, remove: true })}><Trash2 size={15} /></button>}</div>
       </div>}
   </InlineEdit>;

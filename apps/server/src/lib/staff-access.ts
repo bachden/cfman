@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import type { AuthUser } from "../types.js";
 import { pool } from "./database.js";
+import { withoutSecretValues } from "./secret-variables.js";
 
 /**
  * How far a staff member may go on a tunnel, each level including the ones
@@ -55,13 +56,21 @@ export function appendTunnelAccess(conditions: string[], values: unknown[], colu
   if (isStaff(user)) conditions.push(tunnelAccessCondition(values, column, user, level));
 }
 
+// Variables are there to be used in a run, so viewing alone does not show
+// them, and the secret ones only give their name.
+function staffVariables(owner: Record<string, any>, level: AccessLevel) {
+  if (!allows(level, "operate")) return { executionVariables: {}, secretVariables: [] };
+  return { executionVariables: withoutSecretValues(owner.executionVariables ?? {}, owner.secretVariables ?? []) };
+}
+
 /** The tunnel as its reader may see it, saying which level that is. */
-export function limitTunnel<T extends Record<string, any>>(tunnel: T, level: AccessLevel) {
+export function limitTunnel<T extends Record<string, any>>(tunnel: T, level: AccessLevel, staff: boolean) {
+  if (!staff) return { ...tunnel, accessLevel: level };
   return {
     ...tunnel,
     accessLevel: level,
-    // Variables are there to be used in a run.
-    ...(allows(level, "operate") ? {} : { executionVariables: {} }),
+    ...staffVariables(tunnel, level),
+    ...(tunnel.enrollments ? { enrollments: tunnel.enrollments.map((enrollment: Record<string, any>) => ({ ...enrollment, ...staffVariables(enrollment, level) })) } : {}),
     ...(allows(level, "full") ? {} : { rdpUrl: null, sshUrl: null })
   };
 }

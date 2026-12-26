@@ -1,3 +1,4 @@
+import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { pool } from "./database.js";
 
@@ -17,7 +18,7 @@ export const scriptArgumentSchema = z.object({
 
 // $NAME / ${NAME} references inside a template string, uppercased and
 // deduplicated. $$ is the literal-dollar escape, never a reference.
-function referencedNames(template: string): string[] {
+export function referencedNames(template: string): string[] {
   if (!template.includes("$")) return [];
   const names = new Set<string>();
   for (const match of template.matchAll(/\$(?:\$|\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g)) {
@@ -66,6 +67,17 @@ type TunnelVariableScope = {
   computerVariables: unknown;
   zoneVariables: unknown;
   accountVariables: unknown;
+  tunnelSecrets: string[];
+  computerSecrets: string[] | null;
+  zoneSecrets: string[];
+  accountSecrets: string[];
+};
+
+export type AvailableVariables = {
+  variables: ExecutionVariables;
+  sources: Record<string, VariableSource>;
+  /** Names whose value is secret, or built from one that is. */
+  secrets: Set<string>;
 };
 
 export type VariableSource = "global" | "account" | "zone" | "tunnel" | "built-in" | "computer";
@@ -174,35 +186,53 @@ export async function getGlobalExecutionVariables(): Promise<ExecutionVariables>
   }
 }
 
+export async function getGlobalSecretVariables(executor: Pick<Pool | PoolClient, "query"> = pool): Promise<string[]> {
+  const result = await executor.query("SELECT value FROM app_settings WHERE key = 'secret_execution_variables'");
+  const parsed = z.array(z.string()).safeParse(result.rowCount ? JSON.parse(result.rows[0].value) : []);
+  return parsed.success ? parsed.data : [];
+}
+
 // Resolves the full set of environment variables available to one tunnel,
 // completely independent of any script or argument. This is the "value
 // provider" layer: scripts and their arguments know nothing about it until an
 // operator explicitly binds an argument to one of these names.
 function resolveAvailableVariables(
   scope: TunnelVariableScope,
-  globalVariables: ExecutionVariables
-): { variables: ExecutionVariables; sources: Record<string, VariableSource> } {
+  globalVariables: ExecutionVariables,
+  globalSecrets: string[]
+): AvailableVariables {
   const variables: ExecutionVariables = {};
   const sources: Record<string, VariableSource> = {};
-  const merge = (values: ExecutionVariables, source: VariableSource) => {
+  const secrets = new Set<string>();
+  const merge = (values: ExecutionVariables, source: VariableSource, secretNames: string[] = []) => {
+    const marked = new Set(secretNames.map((name) => name.toUpperCase()));
     for (const [name, value] of Object.entries(normalizedVariables(values))) {
       variables[name] = value;
       sources[name] = source;
+      if (marked.has(name)) secrets.add(name);
+      else secrets.delete(name);
     }
   };
 
-  merge(globalVariables, "global");
-  merge(parseStoredVariables(scope.accountVariables), "account");
-  merge(parseStoredVariables(scope.zoneVariables), "zone");
-  merge(parseStoredVariables(scope.tunnelVariables), "tunnel");
+  merge(globalVariables, "global", globalSecrets);
+  merge(parseStoredVariables(scope.accountVariables), "account", scope.accountSecrets);
+  merge(parseStoredVariables(scope.zoneVariables), "zone", scope.zoneSecrets);
+  merge(parseStoredVariables(scope.tunnelVariables), "tunnel", scope.tunnelSecrets);
   merge({ TENANT_CODE: scope.tenantCode, TUNNEL_NAME: scope.tunnelName, TUNNEL_CODE: scope.tunnelCode }, "built-in");
-  merge(parseStoredVariables(scope.computerVariables), "computer");
+  merge(parseStoredVariables(scope.computerVariables), "computer", scope.computerSecrets ?? []);
+  // A variable that embeds a secret one carries its value.
+  for (let size = -1; size !== secrets.size;) {
+    size = secrets.size;
+    for (const [name, value] of Object.entries(variables)) {
+      if (sources[name] !== "built-in" && referencedNames(value).some((reference) => secrets.has(reference))) secrets.add(name);
+    }
+  }
   // Expansion runs per tunnel: the same $TUNNEL_NAME reference resolves to a
   // different value on every tunnel of a bulk run.
-  return { variables: expandVariableReferences(variables, sources), sources };
+  return { variables: expandVariableReferences(variables, sources), sources, secrets };
 }
 
-export async function resolveAvailableVariablesForTunnel(tunnelId: string): Promise<{ variables: ExecutionVariables; sources: Record<string, VariableSource> }> {
+export async function resolveAvailableVariablesForTunnel(tunnelId: string): Promise<AvailableVariables> {
   const resolved = await resolveAvailableVariablesForTunnels([tunnelId]);
   const result = resolved.get(tunnelId);
   if (!result) throw new Error("Tunnel not found");
@@ -211,19 +241,22 @@ export async function resolveAvailableVariablesForTunnel(tunnelId: string): Prom
 
 export async function resolveAvailableVariablesForTunnels(
   tunnelIds: string[]
-): Promise<Map<string, { variables: ExecutionVariables; sources: Record<string, VariableSource> }>> {
+): Promise<Map<string, AvailableVariables>> {
   if (!tunnelIds.length) return new Map();
-  const [globalVariables, scopeResult] = await Promise.all([
+  const [globalVariables, globalSecrets, scopeResult] = await Promise.all([
     getGlobalExecutionVariables(),
+    getGlobalSecretVariables(),
     pool.query(
       `SELECT s.id, s.tenant_code AS "tenantCode", s.tunnel_code AS "tunnelCode", s.display_name AS "tunnelName",
               s.execution_variables AS "tunnelVariables", z.execution_variables AS "zoneVariables",
-              a.execution_variables AS "accountVariables", active_enrollment.execution_variables AS "computerVariables"
+              a.execution_variables AS "accountVariables", active_enrollment.execution_variables AS "computerVariables",
+              s.secret_variables AS "tunnelSecrets", z.secret_variables AS "zoneSecrets",
+              a.secret_variables AS "accountSecrets", active_enrollment.secret_variables AS "computerSecrets"
          FROM tunnels s
          JOIN zones z ON z.id = s.zone_id
          JOIN cloudflare_accounts a ON a.id = s.account_id
          LEFT JOIN LATERAL (
-           SELECT e.execution_variables
+           SELECT e.execution_variables, e.secret_variables
              FROM enrollments e
             WHERE e.tunnel_id = s.id AND e.status IN ('ready', 'installed')
               AND e.unenrolled_at IS NULL AND e.deleted_at IS NULL
@@ -234,7 +267,7 @@ export async function resolveAvailableVariablesForTunnels(
       [tunnelIds]
     )
   ]);
-  return new Map((scopeResult.rows as TunnelVariableScope[]).map((scope) => [scope.id, resolveAvailableVariables(scope, globalVariables)]));
+  return new Map((scopeResult.rows as TunnelVariableScope[]).map((scope) => [scope.id, resolveAvailableVariables(scope, globalVariables, globalSecrets)]));
 }
 
 // Argument names and variable names are separate namespaces. Variables are

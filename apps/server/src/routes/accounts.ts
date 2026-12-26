@@ -7,7 +7,7 @@ import { CloudflareClient, type CloudflareTunnel } from "../lib/cloudflare.js";
 import { cloudflaredVersionNumber, compareCloudflaredVersions } from "../lib/cloudflared-release.js";
 import { pool, withTransaction } from "../lib/database.js";
 import { appendNameFilter, nameFilterFields, validateNameFilter } from "../lib/name-filter.js";
-import { executionVariablesSchema } from "../lib/execution-variables.js";
+import { saveScopeVariables, variablesUpdateSchema } from "../lib/secret-variables.js";
 import { decryptSecret, encryptSecret } from "../lib/security.js";
 
 const domainName = z.string().trim().toLowerCase().min(3).max(253).regex(
@@ -53,7 +53,6 @@ const zoneSchema = z.object({
 });
 
 const accountListQuerySchema = z.object(nameFilterFields).superRefine(validateNameFilter);
-const executionVariablesUpdateSchema = z.object({ variables: executionVariablesSchema });
 
 async function accountList(filter: z.infer<typeof accountListQuerySchema>) {
   const conditions: string[] = [];
@@ -63,7 +62,7 @@ async function accountList(filter: z.infer<typeof accountListQuerySchema>) {
   const result = await pool.query(`
     SELECT a.id, a.name, a.provider_mode AS "providerMode", a.cf_account_id AS "cfAccountId",
            a.status, a.tunnel_limit AS "tunnelLimit", a.soft_tunnel_limit AS "softTunnelLimit",
-           a.rdp_allowed_emails AS "rdpAllowedEmails", a.execution_variables AS "executionVariables",
+           a.rdp_allowed_emails AS "rdpAllowedEmails", a.execution_variables AS "executionVariables", a.secret_variables AS "secretVariables",
            a.last_synced_at AS "lastSyncedAt", a.last_error AS "lastError", a.created_at AS "createdAt",
            COALESCE((SELECT count(*)::int FROM tunnels s WHERE s.account_id = a.id), 0) AS "tunnelCount",
            COALESCE((
@@ -75,6 +74,7 @@ async function accountList(filter: z.infer<typeof accountListQuerySchema>) {
                'dnsRecordLimit', z.dns_record_limit,
                'softTunnelLimit', z.soft_tunnel_limit,
                'executionVariables', z.execution_variables,
+               'secretVariables', z.secret_variables,
                'tunnelCount', (SELECT count(*) FROM tunnels s WHERE s.zone_id = z.id)
              ) ORDER BY z.name)
              FROM zones z WHERE z.account_id = a.id
@@ -175,26 +175,22 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
 
   app.put("/api/accounts/:id/execution-variables", { preHandler: requireAdmin }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
-    const body = executionVariablesUpdateSchema.parse(request.body);
-    const result = await pool.query(
-      "UPDATE cloudflare_accounts SET execution_variables = $1, updated_at = now() WHERE id = $2 RETURNING name",
-      [body.variables, id]
-    );
-    if (!result.rowCount) return reply.code(404).send({ error: "Account not found" });
-    await writeAudit({ actorUserId: request.authUser!.id, action: "account.execution_variables_updated", entityType: "cloudflare_account", entityId: id, details: { variableNames: Object.keys(body.variables) } });
-    return { variables: body.variables };
+    const body = variablesUpdateSchema.parse(request.body);
+    const found = await pool.query("SELECT 1 FROM cloudflare_accounts WHERE id = $1", [id]);
+    if (!found.rowCount) return reply.code(404).send({ error: "Account not found" });
+    const saved = await withTransaction((client) => saveScopeVariables(client, "account", id, body));
+    await writeAudit({ actorUserId: request.authUser!.id, action: "account.execution_variables_updated", entityType: "cloudflare_account", entityId: id, details: { variableNames: Object.keys(saved.variables), secretNames: saved.secrets } });
+    return saved;
   });
 
   app.put("/api/accounts/:accountId/zones/:zoneId/execution-variables", { preHandler: requireAdmin }, async (request, reply) => {
     const { accountId, zoneId } = z.object({ accountId: z.string().uuid(), zoneId: z.string().uuid() }).parse(request.params);
-    const body = executionVariablesUpdateSchema.parse(request.body);
-    const result = await pool.query(
-      "UPDATE zones SET execution_variables = $1, updated_at = now() WHERE id = $2 AND account_id = $3 RETURNING name",
-      [body.variables, zoneId, accountId]
-    );
-    if (!result.rowCount) return reply.code(404).send({ error: "Zone not found" });
-    await writeAudit({ actorUserId: request.authUser!.id, action: "zone.execution_variables_updated", entityType: "zone", entityId: zoneId, details: { accountId, variableNames: Object.keys(body.variables) } });
-    return { variables: body.variables };
+    const body = variablesUpdateSchema.parse(request.body);
+    const found = await pool.query("SELECT 1 FROM zones WHERE id = $1 AND account_id = $2", [zoneId, accountId]);
+    if (!found.rowCount) return reply.code(404).send({ error: "Zone not found" });
+    const saved = await withTransaction((client) => saveScopeVariables(client, "zone", zoneId, body));
+    await writeAudit({ actorUserId: request.authUser!.id, action: "zone.execution_variables_updated", entityType: "zone", entityId: zoneId, details: { accountId, variableNames: Object.keys(saved.variables), secretNames: saved.secrets } });
+    return saved;
   });
 
   app.post("/api/accounts/validate-token", {

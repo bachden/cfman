@@ -10,7 +10,7 @@ import { AddVariableButton, ExecutionVariablesEditor } from "../components/Execu
 import { Modal } from "../components/Modal";
 import { PageHeader } from "../components/PageHeader";
 import { StatusBadge } from "../components/StatusBadge";
-import type { CloudflareAccount, ExecutionVariables, Zone } from "../types";
+import type { CloudflareAccount, VariableSet, Zone } from "../types";
 
 type VariableTarget = { kind: "account"; account: CloudflareAccount } | { kind: "zone"; account: CloudflareAccount; zone: Zone };
 
@@ -75,9 +75,11 @@ export function AccountsPage() {
 
 function ScopeVariablesModal({ target, onClose }: { target: VariableTarget | null; onClose: () => void }) {
   const queryClient = useQueryClient();
-  const [variables, setVariables] = useState<ExecutionVariables>({});
+  const [value, setValue] = useState<VariableSet>({ variables: {}, secrets: [] });
+  const owner = target?.kind === "zone" ? target.zone : target?.account;
+  const saved: VariableSet = { variables: owner?.executionVariables ?? {}, secrets: owner?.secretVariables ?? [] };
   useEffect(() => {
-    setVariables(target?.kind === "account" ? target.account.executionVariables : target?.zone.executionVariables ?? {});
+    setValue(saved);
   }, [target]);
   const mutation = useMutation({
     mutationFn: () => {
@@ -85,7 +87,7 @@ function ScopeVariablesModal({ target, onClose }: { target: VariableTarget | nul
       const path = target.kind === "account"
         ? `/api/accounts/${target.account.id}/execution-variables`
         : `/api/accounts/${target.account.id}/zones/${target.zone.id}/execution-variables`;
-      return api.put(path, { variables });
+      return api.put(path, value);
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["accounts"] });
@@ -96,8 +98,7 @@ function ScopeVariablesModal({ target, onClose }: { target: VariableTarget | nul
   });
   const name = target?.kind === "account" ? target.account.name : target?.zone.name;
   const scopeLabel = target?.kind === "account" ? "Account" : "Zone";
-  const savedVariables = target?.kind === "account" ? target.account.executionVariables : target?.zone.executionVariables ?? {};
-  return <Modal open={Boolean(target)} title={<>Environment variables · <span className="scope-badge">{scopeLabel}</span> · {name ?? "scope"}</>} onClose={onClose}><div className="form-stack"><ExecutionVariablesEditor variables={variables} savedVariables={savedVariables} onChange={setVariables} /><div className="form-actions"><button className="button button-secondary cancel-button-left" type="button" onClick={onClose}>Cancel</button><AddVariableButton variables={variables} onChange={setVariables} /><button className="button button-primary" type="button" disabled={mutation.isPending} onClick={() => mutation.mutate()}>{mutation.isPending ? "Saving..." : "Save variables"}</button></div></div></Modal>;
+  return <Modal open={Boolean(target)} title={<>Environment variables · <span className="scope-badge">{scopeLabel}</span> · {name ?? "scope"}</>} onClose={onClose}><div className="form-stack"><ExecutionVariablesEditor value={value} saved={saved} onChange={setValue} /><div className="form-actions"><button className="button button-secondary cancel-button-left" type="button" onClick={onClose}>Cancel</button><AddVariableButton value={value} onChange={setValue} /><button className="button button-primary" type="button" disabled={mutation.isPending} onClick={() => mutation.mutate()}>{mutation.isPending ? "Saving..." : "Save variables"}</button></div></div></Modal>;
 }
 
 function AddAccountModal({ open, onClose }: { open: boolean; onClose: () => void }) {

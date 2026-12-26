@@ -7,7 +7,8 @@ import { withTransaction } from "../lib/database.js";
 import { isMcpEnabled, setMcpEnabled } from "../lib/mcp-access.js";
 import { canOperateAnyTunnel, isStaff } from "../lib/staff-access.js";
 import { fileStorageSettings } from "../lib/storage/index.js";
-import { executionVariablesSchema, getGlobalExecutionVariables } from "../lib/execution-variables.js";
+import { getGlobalExecutionVariables, getGlobalSecretVariables } from "../lib/execution-variables.js";
+import { saveGlobalVariables, variablesUpdateSchema, withoutSecretValues } from "../lib/secret-variables.js";
 import { disableCloudflareManPublicHostnameWaf, ensureCloudflareManRemoteAgentRoutes } from "../lib/route-waf.js";
 
 const settingsSchema = z.object({
@@ -25,7 +26,6 @@ const mcpSettingsSchema = z.object({ enabled: z.boolean() });
 const fileStorageSettingsSchema = z.object({
   maxUploadMb: z.coerce.number().int().min(MIN_UPLOAD_MB).max(MAX_UPLOAD_MB)
 });
-const executionVariableSettingsSchema = z.object({ variables: executionVariablesSchema });
 const brandingSchema = z.object({
   icon: z.enum(BRAND_ICONS),
   title: z.string().trim().min(1).max(40),
@@ -33,10 +33,11 @@ const brandingSchema = z.object({
 });
 
 async function settingsResponse() {
-  const [publicSetting, mcpEnabled, executionVariables, branding, fileStorage] = await Promise.all([getPublicBaseUrlSetting(), isMcpEnabled(), getGlobalExecutionVariables(), getBranding(), fileStorageSettings()]);
+  const [publicSetting, mcpEnabled, executionVariables, secretVariables, branding, fileStorage] = await Promise.all([getPublicBaseUrlSetting(), isMcpEnabled(), getGlobalExecutionVariables(), getGlobalSecretVariables(), getBranding(), fileStorageSettings()]);
   return {
     ...publicSetting,
     executionVariables,
+    secretVariables,
     branding,
     // Only the kind of storage and whether it is usable: the base path,
     // bucket, endpoint, and credentials stay in the service environment.
@@ -53,10 +54,10 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     const settings = await settingsResponse();
     if (!isStaff(request.authUser!)) return { settings };
     // Only what the web app needs to draw itself.
-    const { publicBaseUrl, configured, branding, fileStorage, mcp, executionVariables } = settings;
+    const { publicBaseUrl, configured, branding, fileStorage, mcp, executionVariables, secretVariables } = settings;
     // Global variables apply to every tunnel, so running scripts on one is
     // enough to read them; the bulk run form offers them as argument values.
-    const variables = await canOperateAnyTunnel(request.authUser!) ? { executionVariables } : {};
+    const variables = await canOperateAnyTunnel(request.authUser!) ? { executionVariables: withoutSecretValues(executionVariables, secretVariables), secretVariables } : {};
     return { settings: { publicBaseUrl, configured, branding, fileStorage, mcp, ...variables } };
   });
 
@@ -84,24 +85,19 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.put("/api/settings/execution-variables", { preHandler: requireAdmin }, async (request) => {
-    const body = executionVariableSettingsSchema.parse(request.body);
-    await withTransaction(async (client) => {
-      await client.query(
-        `INSERT INTO app_settings(key, value, updated_by, updated_at)
-         VALUES ('execution_variables', $1, $2, now())
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
-        [JSON.stringify(body.variables), request.authUser!.id]
-      );
+    const body = variablesUpdateSchema.parse(request.body);
+    return withTransaction(async (client) => {
+      const saved = await saveGlobalVariables(client, body, request.authUser!.id);
       await writeAudit({
         actorUserId: request.authUser!.id,
         action: "settings.execution_variables_updated",
         entityType: "settings",
         entityId: "execution_variables",
-        details: { variableNames: Object.keys(body.variables) },
+        details: { variableNames: Object.keys(saved.variables), secretNames: saved.secrets },
         ipAddress: request.ip
       }, client);
+      return saved;
     });
-    return { variables: body.variables };
   });
 
   app.put("/api/settings/file-storage", { preHandler: requireAdmin }, async (request) => {

@@ -292,6 +292,10 @@ export function ScriptDrawer({ scriptId, version, initialBulkRunId, openSeq, onC
     for (const name of ["TENANT_CODE", "TUNNEL_NAME", "TUNNEL_CODE"]) merged[name] ??= "";
     return merged;
   }, [bulkSettingsData, bulkTunnelData, bulkSelectedList]);
+  const bulkSecrets = useMemo(
+    () => [...new Set([bulkSettingsData?.settings, ...(bulkTunnelData?.tunnels ?? []), ...bulkSelectedList].flatMap((owner) => owner?.secretVariables ?? []))],
+    [bulkSettingsData, bulkTunnelData, bulkSelectedList]
+  );
   // Global values are the same everywhere, so they're safe to preview
   // literally. Everything else (built-ins, and any tunnel's own variables)
   // came from one specific tunnel and isn't representative of the whole
@@ -459,8 +463,8 @@ export function ScriptDrawer({ scriptId, version, initialBulkRunId, openSeq, onC
             </>}
           </section>
         </div>
-        <ArgumentBindingsEditor argumentsList={argumentsList} bindings={bulkArgumentBindings} availableVariables={bulkAvailableVariables} variesPerTunnelNames={bulkVariesPerTunnelNames} onChange={setBulkArgumentBindings} />
-        <div className="form-actions"><button className="button button-secondary bulk-cancel-button" type="button" onClick={() => setBulkOpen(false)}>Cancel</button><span>{bulkSelectAll ? `${bulkSelectAllCount} selected` : `${bulkSelectedList.length} selected`}</span><label className="field bulk-timeout-field"><span className="field-label">Timeout (s) <FieldHelp text="The maximum time the command agent may let each per-tunnel execution run before terminating it. Allowed range: 1 to 300 seconds." /></span><input type="number" min={1} max={300} value={bulkTimeoutSeconds} onChange={(event) => setBulkTimeoutSeconds(Math.min(300, Math.max(1, Number(event.target.value) || 1)))} /></label><button className="button button-primary" type="button" disabled={!bulkName.trim() || !selectedVersionData || bulkExecute.isPending || (bulkSelectAll ? !bulkSelectAllCount : !bulkSelectedList.length) || Boolean(missingRequiredArgumentNames(argumentsList, bulkArgumentBindings, bulkAvailableVariables, bulkVariesPerTunnelNames).length)} onClick={() => bulkExecute.mutate()}><Play size={15} />{bulkExecute.isPending ? "Starting..." : "Execute selected"}</button></div>
+        <ArgumentBindingsEditor argumentsList={argumentsList} bindings={bulkArgumentBindings} availableVariables={bulkAvailableVariables} secrets={bulkSecrets} variesPerTunnelNames={bulkVariesPerTunnelNames} onChange={setBulkArgumentBindings} />
+        <div className="form-actions"><button className="button button-secondary bulk-cancel-button" type="button" onClick={() => setBulkOpen(false)}>Cancel</button><span>{bulkSelectAll ? `${bulkSelectAllCount} selected` : `${bulkSelectedList.length} selected`}</span><label className="field bulk-timeout-field"><span className="field-label">Timeout (s) <FieldHelp text="The maximum time the command agent may let each per-tunnel execution run before terminating it. Allowed range: 1 to 300 seconds." /></span><input type="number" min={1} max={300} value={bulkTimeoutSeconds} onChange={(event) => setBulkTimeoutSeconds(Math.min(300, Math.max(1, Number(event.target.value) || 1)))} /></label><button className="button button-primary" type="button" disabled={!bulkName.trim() || !selectedVersionData || bulkExecute.isPending || (bulkSelectAll ? !bulkSelectAllCount : !bulkSelectedList.length) || Boolean(missingRequiredArgumentNames(argumentsList, bulkArgumentBindings, bulkAvailableVariables, [...bulkVariesPerTunnelNames, ...bulkSecrets]).length)} onClick={() => bulkExecute.mutate()}><Play size={15} />{bulkExecute.isPending ? "Starting..." : "Execute selected"}</button></div>
       </div>
     </Modal>
     <SideDrawer open={Boolean(bulkDetailRun)} focusKey={bulkDetailRun?.id ?? null} width={bulkDetailWidth} onResize={setBulkDetailWidth} title={<div className="drawer-heading"><Layers3 size={18} /><strong>{bulkDetailRun?.name ?? "Bulk execution"}</strong></div>} onClose={() => { const wasDeepLinked = Boolean(initialBulkRunId) && bulkDetailRun?.id === initialBulkRunId; setBulkDetailRun(null); if (wasDeepLinked) onClose(); }}>

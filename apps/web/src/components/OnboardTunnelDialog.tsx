@@ -20,6 +20,7 @@ export type TunnelCloneSource = {
   displayName: string;
   zoneId: string;
   executionVariables: ExecutionVariables;
+  secretVariables: string[];
 };
 
 // If no account/zone is picked, the server auto-picks the least-loaded active
@@ -84,7 +85,7 @@ export function OnboardTunnelDialog({ open, cloneSource, onClose }: { open: bool
       let variablesCopied = true;
       if (copyVariables) {
         try {
-          await api.put(`/api/tunnels/${created.tunnel.id}/execution-variables`, { variables: cloneSource!.executionVariables });
+          await api.put(`/api/tunnels/${created.tunnel.id}/execution-variables`, { variables: cloneSource!.executionVariables, secrets: cloneSource!.secretVariables });
         } catch {
           variablesCopied = false;
         }

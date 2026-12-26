@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "../api";
-import { emptyExecutionStats, type AppSettings, type ArgumentBindings, type CloudflareAccount, type DiagnoseResult, type EnrollmentResult, type ExecutionStats, type ExecutionVariables, type ManagedScript, type ManagedScriptSummary, type ScriptArgument, type Tunnel, type TunnelCommandExecution, type TunnelDeletePreflight, type TunnelEnrollment, type TunnelRoute, type UnenrollmentResult, type UpgradeComponent } from "../types";
+import { emptyExecutionStats, type AppSettings, type ArgumentBindings, type CloudflareAccount, type DiagnoseResult, type EnrollmentResult, type ExecutionStats, type ExecutionVariables, type ManagedScript, type ManagedScriptSummary, type ScriptArgument, type Tunnel, type TunnelCommandExecution, type TunnelDeletePreflight, type TunnelEnrollment, type TunnelRoute, type UnenrollmentResult, type UpgradeComponent, type VariableSet } from "../types";
 import { ConnectivityEditor, connectivityPayload, validatePublications, type DraftPublication } from "./ConnectivityEditor";
 import { CopyButton } from "./CopyButton";
 import { useCurrentUser } from "./CurrentUser";
@@ -456,12 +456,17 @@ function EnrollmentHistoryBody({ tunnelId, enrollment, status, onDelete, deletin
   </>;
 }
 
+function variableSet(owner: { executionVariables?: ExecutionVariables; secretVariables?: string[] } | null | undefined): VariableSet {
+  return { variables: owner?.executionVariables ?? {}, secrets: owner?.secretVariables ?? [] };
+}
+
 function ComputerVariablesPanel({ tunnelId, enrollment }: { tunnelId: string; enrollment: TunnelEnrollment }) {
   const queryClient = useQueryClient();
-  const [variables, setVariables] = useState<ExecutionVariables>(enrollment.executionVariables ?? {});
-  useEffect(() => setVariables(enrollment.executionVariables ?? {}), [enrollment.id, enrollment.executionVariables]);
+  const saved = variableSet(enrollment);
+  const [value, setValue] = useState<VariableSet>(saved);
+  useEffect(() => setValue(saved), [enrollment.id, enrollment.executionVariables, enrollment.secretVariables]);
   const mutation = useMutation({
-    mutationFn: () => api.put(`/api/tunnels/${tunnelId}/enrollments/${enrollment.id}/execution-variables`, { variables }),
+    mutationFn: () => api.put(`/api/tunnels/${tunnelId}/enrollments/${enrollment.id}/execution-variables`, value),
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["tunnel-enrollments", tunnelId] }),
@@ -471,15 +476,16 @@ function ComputerVariablesPanel({ tunnelId, enrollment }: { tunnelId: string; en
     },
     onError: (error) => toast.error(error instanceof Error ? error.message : "Unable to update computer variables")
   });
-  return <section className="computer-variable-panel"><header><div><h4>Computer variables</h4><span>Applied while this computer is the active enrollment.</span></div></header><ExecutionVariablesEditor variables={variables} savedVariables={enrollment.executionVariables ?? {}} onChange={setVariables} /><div className="form-actions"><AddVariableButton variables={variables} onChange={setVariables} small /><button className="button button-primary button-small" type="button" disabled={mutation.isPending} onClick={() => mutation.mutate()}><Save size={14} />{mutation.isPending ? "Saving..." : "Save variables"}</button></div></section>;
+  return <section className="computer-variable-panel"><header><div><h4>Computer variables</h4><span>Applied while this computer is the active enrollment.</span></div></header><ExecutionVariablesEditor value={value} saved={saved} onChange={setValue} /><div className="form-actions"><AddVariableButton value={value} onChange={setValue} small /><button className="button button-primary button-small" type="button" disabled={mutation.isPending} onClick={() => mutation.mutate()}><Save size={14} />{mutation.isPending ? "Saving..." : "Save variables"}</button></div></section>;
 }
 
 function TunnelVariablesModal({ tunnel, open, onClose }: { tunnel: Tunnel | null; open: boolean; onClose: () => void }) {
   const queryClient = useQueryClient();
-  const [variables, setVariables] = useState<ExecutionVariables>({});
-  useEffect(() => { if (open) setVariables(tunnel?.executionVariables ?? {}); }, [open, tunnel?.id, tunnel?.executionVariables]);
+  const saved = variableSet(tunnel);
+  const [value, setValue] = useState<VariableSet>(saved);
+  useEffect(() => { if (open) setValue(saved); }, [open, tunnel?.id, tunnel?.executionVariables, tunnel?.secretVariables]);
   const mutation = useMutation({
-    mutationFn: () => api.put(`/api/tunnels/${tunnel!.id}/execution-variables`, { variables }),
+    mutationFn: () => api.put(`/api/tunnels/${tunnel!.id}/execution-variables`, value),
     onSuccess: async () => {
       await Promise.all([queryClient.invalidateQueries({ queryKey: ["tunnel-detail", tunnel?.id] }), queryClient.invalidateQueries({ queryKey: ["tunnels"] })]);
       toast.success("Tunnel variables updated");
@@ -487,7 +493,7 @@ function TunnelVariablesModal({ tunnel, open, onClose }: { tunnel: Tunnel | null
     },
     onError: (error) => toast.error(error instanceof Error ? error.message : "Unable to update tunnel variables")
   });
-  return <Modal open={open && Boolean(tunnel)} title={<>Environment variables · <span className="scope-badge">Tunnel</span> · {tunnel?.displayName ?? "tunnel"}</>} onClose={onClose}><div className="form-stack"><ExecutionVariablesEditor variables={variables} savedVariables={tunnel?.executionVariables ?? {}} onChange={setVariables} builtIns={["TENANT_CODE", "TUNNEL_NAME", "TUNNEL_CODE"]} /><div className="built-in-variable-note"><strong>Built-ins</strong><code>TENANT_CODE</code><code>TUNNEL_NAME</code><code>TUNNEL_CODE</code></div><div className="form-actions"><button className="button button-secondary cancel-button-left" type="button" onClick={onClose}>Cancel</button><AddVariableButton variables={variables} onChange={setVariables} /><button className="button button-primary" type="button" disabled={mutation.isPending} onClick={() => mutation.mutate()}>{mutation.isPending ? "Saving..." : "Save variables"}</button></div></div></Modal>;
+  return <Modal open={open && Boolean(tunnel)} title={<>Environment variables · <span className="scope-badge">Tunnel</span> · {tunnel?.displayName ?? "tunnel"}</>} onClose={onClose}><div className="form-stack"><ExecutionVariablesEditor value={value} saved={saved} onChange={setValue} builtIns={["TENANT_CODE", "TUNNEL_NAME", "TUNNEL_CODE"]} /><div className="built-in-variable-note"><strong>Built-ins</strong><code>TENANT_CODE</code><code>TUNNEL_NAME</code><code>TUNNEL_CODE</code></div><div className="form-actions"><button className="button button-secondary cancel-button-left" type="button" onClick={onClose}>Cancel</button><AddVariableButton value={value} onChange={setValue} /><button className="button button-primary" type="button" disabled={mutation.isPending} onClick={() => mutation.mutate()}>{mutation.isPending ? "Saving..." : "Save variables"}</button></div></div></Modal>;
 }
 
 function EnrollmentScriptPanel({ tunnelId, enrollmentId, expiresAt, defaultPlatform }: { tunnelId: string; enrollmentId: string; expiresAt: string; defaultPlatform: "windows" | "unix" }) {
@@ -711,7 +717,7 @@ function CommandExecutionPanel({ tunnel, focusExecutionId }: { tunnel: Tunnel; f
   const selectedScriptVersion = runnableVersions.find((version) => version.id === selectedVersionId) ?? defaultVersion;
   const { data: resolvedVariableData, isLoading: variablesLoading, isError: variablesErrored, error: variablesError, refetch: refetchVariables } = useQuery({
     queryKey: ["resolved-execution-variables", tunnel.id, executionMode, selectedVersionId],
-    queryFn: () => api.post<{ arguments: ScriptArgument[]; availableVariables: ExecutionVariables; sources: Record<string, string> }>(`/api/tunnels/${tunnel.id}/execution-variables/resolve`, executionMode === "saved" ? { scriptVersionId: selectedVersionId } : {}),
+    queryFn: () => api.post<{ arguments: ScriptArgument[]; availableVariables: ExecutionVariables; sources: Record<string, string>; secrets: string[] }>(`/api/tunnels/${tunnel.id}/execution-variables/resolve`, executionMode === "saved" ? { scriptVersionId: selectedVersionId } : {}),
     enabled: canRun && (executionMode === "inline" || Boolean(selectedVersionId))
   });
   const scriptOptions = scriptData?.scripts ?? [];
@@ -899,9 +905,9 @@ function CommandExecutionPanel({ tunnel, focusExecutionId }: { tunnel: Tunnel; f
       <div className="execution-confirmation">{variablesErrored ? <div className="inline-alert">{variablesError instanceof Error ? variablesError.message : "Unable to resolve available variables"}<button className="button button-secondary button-small" type="button" onClick={() => refetchVariables()}><RefreshCw size={14} />Retry</button></div> : variablesLoading || !resolvedVariableData ? <div className="quiet-empty">Resolving available variables...</div> : <>
         <div className="execution-confirmation-summary"><div><strong>{tunnel.displayName}</strong><span>{executionMode === "saved" ? `Version ${selectedScriptVersion?.version ?? "-"}` : "Inline script"}</span></div></div>
         {executionMode === "inline"
-          ? <InlineArgumentsEditor argumentsList={inlineArguments} onChange={setInlineArguments} availableVariables={resolvedVariableData.availableVariables} sources={resolvedVariableData.sources} />
-          : <ArgumentBindingsEditor argumentsList={resolvedVariableData.arguments} bindings={argumentBindings} availableVariables={resolvedVariableData.availableVariables} sources={resolvedVariableData.sources} onChange={setArgumentBindings} />}
-        <div className="form-actions"><button className="button button-secondary cancel-button-left" type="button" onClick={() => setExecuteConfirmOpen(false)}>Cancel</button><span>{executionMode === "saved" ? `${Object.keys(argumentBindings).length} argument${Object.keys(argumentBindings).length === 1 ? "" : "s"} mapped` : `${inlineArguments.length} argument${inlineArguments.length === 1 ? "" : "s"} declared`}</span><label className="field bulk-timeout-field"><span className="field-label">Timeout (s) <FieldHelp text="The maximum time the command agent may let this script run before terminating it. Allowed range: 1 to 300 seconds." /></span><input type="number" min={1} max={300} value={timeoutSeconds} onChange={(event) => setTimeoutSeconds(Math.min(300, Math.max(1, Number(event.target.value) || 1)))} /></label><button className="button button-primary" type="button" disabled={execute.isPending || Boolean(missingRequiredArgumentNames(executionMode === "saved" ? resolvedVariableData.arguments : inlineArguments, argumentBindings, resolvedVariableData.availableVariables).length)} onClick={() => execute.mutate(argumentBindings)}><TerminalSquare size={15} />{execute.isPending ? "Executing..." : "Confirm execution"}</button></div>
+          ? <InlineArgumentsEditor argumentsList={inlineArguments} onChange={setInlineArguments} availableVariables={resolvedVariableData.availableVariables} sources={resolvedVariableData.sources} secrets={resolvedVariableData.secrets} />
+          : <ArgumentBindingsEditor argumentsList={resolvedVariableData.arguments} bindings={argumentBindings} availableVariables={resolvedVariableData.availableVariables} sources={resolvedVariableData.sources} secrets={resolvedVariableData.secrets} onChange={setArgumentBindings} />}
+        <div className="form-actions"><button className="button button-secondary cancel-button-left" type="button" onClick={() => setExecuteConfirmOpen(false)}>Cancel</button><span>{executionMode === "saved" ? `${Object.keys(argumentBindings).length} argument${Object.keys(argumentBindings).length === 1 ? "" : "s"} mapped` : `${inlineArguments.length} argument${inlineArguments.length === 1 ? "" : "s"} declared`}</span><label className="field bulk-timeout-field"><span className="field-label">Timeout (s) <FieldHelp text="The maximum time the command agent may let this script run before terminating it. Allowed range: 1 to 300 seconds." /></span><input type="number" min={1} max={300} value={timeoutSeconds} onChange={(event) => setTimeoutSeconds(Math.min(300, Math.max(1, Number(event.target.value) || 1)))} /></label><button className="button button-primary" type="button" disabled={execute.isPending || Boolean(missingRequiredArgumentNames(executionMode === "saved" ? resolvedVariableData.arguments : inlineArguments, argumentBindings, resolvedVariableData.availableVariables, resolvedVariableData.secrets).length)} onClick={() => execute.mutate(argumentBindings)}><TerminalSquare size={15} />{execute.isPending ? "Executing..." : "Confirm execution"}</button></div>
       </>}</div>
     </Modal>
   </>;

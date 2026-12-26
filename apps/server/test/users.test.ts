@@ -128,7 +128,7 @@ test("staff cannot add, remove, enroll, or reconfigure even a tunnel they were g
     assert.equal(response.statusCode, 403, `${method} ${url}: ${response.body}`);
   }
   const settings = (await call("sam", "GET", "/api/settings")).json().settings;
-  assert.deepEqual(Object.keys(settings).sort(), ["branding", "configured", "executionVariables", "fileStorage", "mcp", "publicBaseUrl"]);
+  assert.deepEqual(Object.keys(settings).sort(), ["branding", "configured", "executionVariables", "fileStorage", "mcp", "publicBaseUrl", "secretVariables"]);
 });
 
 test("staff run and see a script only on the tunnels they were given", async () => {
@@ -248,6 +248,76 @@ test("the level on a tunnel decides how far staff may go on it", async () => {
   await grant("full");
   await pool.query("DELETE FROM enrollments WHERE token_hash LIKE 'level-test%'");
   await pool.query("DELETE FROM managed_scripts WHERE id = $1", [scriptId]);
+});
+
+test("a secret variable reaches a script but not staff", async () => {
+  const base = `/api/tunnels/${sharedTunnel}`;
+  const secret = "hunter2-hunter2";
+  await pool.query("INSERT INTO enrollments(tunnel_id, token_hash, platform, status, expires_at) VALUES ($1, 'secret-test', 'unix', 'installed', now())", [sharedTunnel]);
+  assert.equal((await call("alice", "PUT", `/api/users/${ids.sam}/access`, { tunnels: [{ tunnelId: sharedTunnel, level: "full" }] })).statusCode, 200);
+  // A run from before the variable was marked.
+  const [older] = (await pool.query(
+    `INSERT INTO tunnel_command_executions(tunnel_id, script, timeout_ms, script_type, script_name, status, environment_variables, argument_sources)
+     VALUES ($1, 'x', 1000, 'inline', 'Older', 'succeeded', $2, '{"A":{"origin":"custom"},"B":{"origin":"custom"}}') RETURNING id`,
+    [sharedTunnel, { A: `pw=${secret}`, B: "plain" }]
+  )).rows;
+  const saved = await call("root", "PUT", "/api/settings/execution-variables", { variables: { DB_PASS: secret, DB_URL: "db://${DB_PASS}@host", SITE_NAME: "main" }, secrets: ["db_pass"] });
+  assert.deepEqual(saved.json().secrets, ["DB_PASS"]);
+
+  const resolve = async (as: string) => (await call(as, "POST", `${base}/execution-variables/resolve`, {})).json();
+  const seen = await resolve("sam");
+  assert.deepEqual([seen.availableVariables.DB_PASS, seen.availableVariables.DB_URL, seen.availableVariables.SITE_NAME], ["", "", "main"]);
+  assert.deepEqual(seen.secrets.sort(), ["DB_PASS", "DB_URL"]);
+  assert.equal((await resolve("root")).availableVariables.DB_URL, `db://${secret}@host`);
+  for (const url of ["/api/settings", "/api/tunnels", base, `${base}/command-executions`]) {
+    const response = await call("sam", "GET", url);
+    assert.equal(response.statusCode, 200);
+    assert.ok(!response.body.includes(secret), url);
+  }
+  const history = (await pool.query("SELECT environment_variables FROM tunnel_command_executions WHERE id = $1", [older.id])).rows[0].environment_variables;
+  assert.deepEqual(history, { A: "••••••", B: "plain" });
+
+  const definition = { name: "Backup", platform: "unix", language: "bash", content: "backup", arguments: [{ name: "PASS", defaultValue: "$DB_PASS" }, { name: "SITE" }] };
+  const { id, versionId } = (await call("root", "POST", "/api/scripts", definition)).json();
+  const bulk = (as: string, argumentBindings: object) => call(as, "POST", `/api/scripts/${id}/bulk-execute`, { scriptVersionId: versionId, name: "backup", tunnelIds: [sharedTunnel], argumentBindings });
+  for (const binding of [{ type: "variable", variable: "db_pass" }, { type: "variable", variable: "DB_URL" }, { type: "custom", value: "x${DB_PASS}" }]) {
+    const refused = await bulk("sam", { SITE: binding });
+    assert.equal(refused.statusCode, 409, refused.body);
+    assert.match(refused.json().error, /secret variable/);
+    assert.equal((await bulk("root", { SITE: binding })).statusCode, 202);
+  }
+  const allowed = await bulk("sam", { SITE: { type: "variable", variable: "SITE_NAME" }, PASS: { type: "custom", value: "$DB_PASS" } });
+  assert.equal(allowed.statusCode, 202, allowed.body);
+  const recorded = (await pool.query("SELECT environment_variables FROM tunnel_command_executions WHERE bulk_execution_id = $1", [allowed.json().bulkExecutionId])).rows[0].environment_variables;
+  assert.equal(recorded.PASS, "••••••");
+  assert.equal(recorded.SITE, "main");
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM tunnel_command_executions WHERE environment_variables::text LIKE $1", [`%${secret}%`])).rows[0].n, 0);
+
+  // Their own text is not approved, so its defaults are theirs too.
+  const { encryptSecret } = await import("../src/lib/security.js");
+  await pool.query("INSERT INTO tunnel_command_agents(tunnel_id, token_encrypted) VALUES ($1, $2)", [sharedTunnel, encryptSecret("agent")]);
+  await pool.query(
+    `WITH p AS (INSERT INTO tunnel_publications(tunnel_id, hostname) VALUES ($1, 'agent.invalid') RETURNING id)
+     INSERT INTO tunnel_routes(publication_id, path, service_url, route_kind) SELECT id, '/', 'http://localhost', 'command_agent' FROM p`,
+    [sharedTunnel]
+  );
+  const inline = await call("sam", "POST", `${base}/commands/execute`, { inlineScript: "echo $P", name: "peek", arguments: [{ name: "P", defaultValue: "$DB_PASS" }] });
+  assert.match(inline.json().error, /secret variable/);
+  const draft = (await call("sam", "POST", `/api/scripts/${id}/versions`, { content: "echo $PASS" , arguments: definition.arguments })).json().versionId;
+  assert.match((await call("sam", "POST", `${base}/commands/execute`, { scriptVersionId: draft })).json().error, /secret variable/);
+
+  // A client that does not know about secrets keeps the marks.
+  const kept = await call("root", "PUT", "/api/settings/execution-variables", { variables: { DB_PASS: secret } });
+  assert.deepEqual(kept.json().secrets, ["DB_PASS"]);
+  const tunnelScope = await call("root", "PUT", `${base}/execution-variables`, { variables: { KEY: secret }, secrets: ["KEY", "GONE"] });
+  assert.deepEqual(tunnelScope.json().secrets, ["KEY"]);
+  assert.deepEqual((await call("sam", "GET", base)).json().tunnel.executionVariables, { KEY: "" });
+  await call("root", "PUT", "/api/settings/execution-variables", { variables: {} });
+  await call("root", "PUT", `${base}/execution-variables`, { variables: {} });
+  await pool.query("DELETE FROM tunnel_command_agents WHERE tunnel_id = $1", [sharedTunnel]);
+  await pool.query("DELETE FROM tunnel_publications WHERE tunnel_id = $1", [sharedTunnel]);
+  await pool.query("DELETE FROM enrollments WHERE token_hash = 'secret-test'");
+  await pool.query("DELETE FROM managed_scripts WHERE id = $1", [id]);
 });
 
 test("what staff change in the script library waits for an administrator", async () => {
