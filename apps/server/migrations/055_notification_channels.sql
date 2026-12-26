@@ -14,7 +14,7 @@ BEGIN
   FOR entry IN
     SELECT conname, conrelid::regclass AS table_name
       FROM pg_constraint
-     WHERE conname LIKE 'communication\_%'
+     WHERE connamespace = current_schema()::regnamespace AND conname LIKE 'communication\_%'
   LOOP
     EXECUTE format(
       'ALTER TABLE %s RENAME CONSTRAINT %I TO %I',

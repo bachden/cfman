@@ -10,7 +10,6 @@ import { after, before, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 
 // A schema of its own: node:test runs the test files concurrently.
-process.env.DATABASE_SCHEMA = "test_remote_files";
 
 // The machine is real here: the script cfman would hand to the command agent
 // is run by /bin/sh, and talks to cfman over HTTP like an enrolled one.

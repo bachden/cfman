@@ -3,7 +3,6 @@ import { after, before, beforeEach, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 
 // A schema of its own: node:test runs the test files concurrently.
-process.env.DATABASE_SCHEMA = "test_component_upgrades";
 
 const AGENT = "https://agent.upgrades-test.example/agent";
 const realFetch = globalThis.fetch;

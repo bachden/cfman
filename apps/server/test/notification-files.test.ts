@@ -8,7 +8,6 @@ import { after, before, test } from "node:test";
 // node:test runs test files concurrently, so sharing one would mean sharing
 // the storage root and the channel rows with another file's truncations.
 const storageRoot = await mkdtemp(join(tmpdir(), "cfman-channel-files-"));
-process.env.DATABASE_SCHEMA = "test_notification_files";
 process.env.FILE_STORAGE_DRIVER = "local";
 process.env.FILE_STORAGE_LOCAL_PATH = storageRoot;
 

@@ -31,11 +31,18 @@ export async function withTransaction<T>(work: (client: PoolClient) => Promise<T
 
 export async function createDatabaseIfMissing(): Promise<void> {
   const safeSchema = config.DATABASE_SCHEMA.replaceAll('"', '""');
-  const adminPool = new Pool({ connectionString: config.DATABASE_URL });
+  const client = new pg.Client({ connectionString: config.DATABASE_URL });
+  await client.connect();
   try {
-    await adminPool.query(`CREATE SCHEMA IF NOT EXISTS "${safeSchema}"`);
+    // Two processes starting on one database would otherwise race: neither
+    // statement is safe to run twice at once, despite IF NOT EXISTS. The
+    // extension belongs to the whole database, so it does not go in the schema
+    // of whichever process came first.
+    await client.query("SELECT pg_advisory_lock(hashtextextended('cfman:create-database', 0))");
+    await client.query(`CREATE SCHEMA IF NOT EXISTS "${safeSchema}"`);
+    await client.query("CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public");
   } finally {
-    await adminPool.end();
+    await client.end();
   }
 }
 

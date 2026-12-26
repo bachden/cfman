@@ -10,7 +10,6 @@ import type { FastifyInstance } from "fastify";
 // file needs a schema of its own rather than sharing - and truncating - the
 // one app.test.ts is using at the same time.
 const storageRoot = await mkdtemp(join(tmpdir(), "cfman-files-api-"));
-process.env.DATABASE_SCHEMA = "test_file_storage";
 process.env.FILE_STORAGE_DRIVER = "local";
 process.env.FILE_STORAGE_LOCAL_PATH = storageRoot;
 process.env.FILE_STORAGE_TUNNEL_UPLOAD_PREFIX = "uploads";

@@ -6,7 +6,6 @@ import { after, before, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 
 const storageRoot = await mkdtemp(join(tmpdir(), "cfman-users-"));
-process.env.DATABASE_SCHEMA = "test_users";
 process.env.FILE_STORAGE_DRIVER = "local";
 process.env.FILE_STORAGE_LOCAL_PATH = storageRoot;
 

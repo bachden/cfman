@@ -172,9 +172,17 @@ export class LocalFileStorage implements FileStorageBackend {
   async move(from: string, to: string): Promise<void> {
     const source = await this.stat(from);
     if (!source) throw new StorageError(`Nothing exists at ${from}`, 404);
-    if (await this.stat(to)) throw new StorageError(`${to} already exists`, 409);
+    if (await this.stat(to) && !await this.isSameEntry(from, to)) throw new StorageError(`${to} already exists`, 409);
     await mkdir(this.absolute(storageParentPath(to)), { recursive: true });
     await rename(this.absolute(from), this.absolute(to));
+  }
+
+  // On a disk that ignores case, a rename that only changes case finds the
+  // source itself at the destination.
+  private async isSameEntry(from: string, to: string): Promise<boolean> {
+    if (from.toLowerCase() !== to.toLowerCase()) return false;
+    const [source, target] = await Promise.all([stat(this.absolute(from)), stat(this.absolute(to))]);
+    return source.dev === target.dev && source.ino === target.ino;
   }
 
   private async requireFile(path: string): Promise<StorageStat> {

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 
-process.env.DATABASE_SCHEMA = "test_two_factor";
 
 const PASSWORD = "12345678";
 let app: FastifyInstance;
