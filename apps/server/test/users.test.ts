@@ -443,15 +443,71 @@ test("a pending change is announced, and whoever asked can take it back", async 
   await pool.query("DELETE FROM managed_scripts WHERE id = $1", [id]);
 });
 
-test("the file store is open to staff like to anyone else", async () => {
-  assert.equal((await call("sam", "POST", "/api/files/folders", { path: "team/reports" })).statusCode, 201);
+test("staff read the whole file store and change only the folders they were given", async () => {
+  const permissions = (folders: string[]) => call("alice", "PUT", `/api/users/${ids.sam}/permissions`, { maintain: false, viewAutomation: false, folders });
   assert.equal((await call("root", "POST", "/api/files/data", { path: "team/reports/page.html", content: "<script></script>" })).statusCode, 201);
   assert.deepEqual((await call("sam", "GET", "/api/files?path=team/reports")).json().entries.map((entry: { path: string }) => entry.path), ["team/reports/page.html"]);
   const page = await call("sam", "GET", "/api/files/content?path=team/reports/page.html");
   assert.equal(page.headers["content-security-policy"], "sandbox", "a stored page must not run with the viewer's session");
-  assert.equal((await call("sam", "POST", "/api/files/move", { from: "team/reports", to: "team/archive" })).statusCode, 200);
+
+  const write = (path: string) => call("sam", "POST", "/api/files/data", { path, content: "x" });
+  const put = (path: string) => app.inject({ method: "PUT", url: `/api/files/content?path=${path}`, headers: { host, cookie: cookies.sam ?? "", "content-type": "text/plain" }, payload: "x" });
+  const move = (from: string, to: string) => call("sam", "POST", "/api/files/move", { from, to });
+  assert.equal((await write("staff/sam/a.txt")).statusCode, 201);
+  assert.equal((await put("staff/sam/b.txt")).statusCode, 201);
+  for (const refused of [
+    await write("team/reports/page.html"), await put("team/x.txt"), await write("staff/samuel/x.txt"), await write("staff/sam/../../team/x.txt"),
+    await call("sam", "POST", "/api/files/folders", { path: "other" }), await call("sam", "POST", "/api/files/upload-urls", { folder: "team" }),
+    await call("sam", "DELETE", "/api/files?path=team&recursive=true"), await move("team/reports", "staff/sam/reports"), await move("staff/sam/a.txt", "team/a.txt"),
+    await call("sam", "DELETE", "/api/files?path=staff/sam&recursive=true"), await call("sam", "PUT", `/api/users/${ids.sam}/permissions`, { maintain: true, viewAutomation: true, folders: [""] })
+  ]) assert.ok([400, 403].includes(refused.statusCode), refused.body);
+
+  assert.equal((await permissions(["/team/reports/"])).statusCode, 200);
+  assert.deepEqual((await call("sam", "GET", "/api/auth/me")).json().user.permissions, { maintain: false, viewAutomation: false, folders: ["staff/sam", "team/reports"] });
+  assert.equal((await call("sam", "GET", "/api/files?path=team")).json().writable, false);
+  assert.equal((await call("sam", "GET", "/api/files?path=team/reports")).json().writable, true);
+  assert.equal((await move("staff/sam/a.txt", "team/reports/a.txt")).statusCode, 200);
+  assert.equal((await call("sam", "DELETE", "/api/files?path=team/reports&recursive=true")).statusCode, 403, "the given folder itself stays");
+  const upload = (await call("sam", "POST", "/api/files/upload-urls", { folder: "team/reports" })).json().uploadUrl as string;
+  const send = (name: string) => app.inject({ method: "PUT", url: `${new URL(upload).pathname}${name}`, headers: { host }, payload: "x" });
+  assert.equal((await send("one.txt")).statusCode, 201);
+  assert.equal((await permissions([])).statusCode, 200);
+  assert.equal((await send("two.txt")).statusCode, 403, "an upload URL ends with the folder it was made for");
+
+  assert.equal((await permissions([""])).statusCode, 200);
+  assert.equal((await move("team/reports", "team/archive")).statusCode, 200);
   assert.equal((await call("sam", "DELETE", "/api/files?path=team&recursive=true")).statusCode, 200);
+  await permissions([]);
   assert.equal((await app.inject({ method: "GET", url: "/api/files", headers: { host } })).statusCode, 401);
+});
+
+test("maintenance and automation are opened to staff one at a time", async () => {
+  const base = `/api/tunnels/${sharedTunnel}`;
+  const set = async (maintain: boolean, viewAutomation: boolean, level: string) => {
+    assert.equal((await call("alice", "PUT", `/api/users/${ids.sam}/permissions`, { maintain, viewAutomation, folders: [] })).statusCode, 200);
+    assert.equal((await call("alice", "PUT", `/api/users/${ids.sam}/access`, { tunnels: [{ tunnelId: sharedTunnel, level }] })).statusCode, 200);
+  };
+  const maintenance: Array<[Method, string, object | undefined, number]> = [
+    ["GET", `${base}/upgrades`, undefined, 200], ["POST", `${base}/upgrades`, { component: "command_agent" }, 409], ["POST", `${base}/diagnose`, undefined, 404],
+    ["POST", `${base}/rdp/retry`, undefined, 409], ["POST", "/api/tunnels/upgrades/bulk", { component: "command_agent", tunnelIds: [sharedTunnel] }, 202]
+  ];
+  await pool.query("DELETE FROM enrollments WHERE tunnel_id = $1", [sharedTunnel]);
+  for (const [maintain, level, allowed] of [[false, "full", false], [true, "view", false], [true, "operate", true]] as const) {
+    await set(maintain, false, level);
+    for (const [method, url, body, code] of maintenance) {
+      const response = await call("sam", method, url, body);
+      assert.equal(response.statusCode, allowed ? code : 403, `${method} ${url} at ${level}: ${response.body}`);
+    }
+  }
+  assert.equal((await call("sam", "POST", "/api/tunnels/upgrades/bulk", { component: "command_agent", tunnelIds: [sharedTunnel, hiddenTunnel] })).statusCode, 404);
+  assert.equal((await call("sam", "POST", `/api/tunnels/${hiddenTunnel}/diagnose`)).statusCode, 404);
+  assert.equal((await call("sam", "GET", "/api/automation/rules")).statusCode, 403);
+  await set(false, true, "view");
+  assert.equal((await call("sam", "GET", "/api/automation/rules")).statusCode, 200);
+  for (const [method, url] of [["POST", "/api/automation/rules"], ["PATCH", `/api/automation/rules/${ids.sam}`], ["POST", `/api/automation/rules/${ids.sam}/run`], ["GET", "/api/notifications/channels"]] as Array<[Method, string]>) {
+    assert.equal((await call("sam", method, url, method === "GET" ? undefined : {})).statusCode, 403, url);
+  }
+  await set(false, false, "view");
 });
 
 const bearer = (token: string) => (method: Method, url: string, payload?: object) =>

@@ -14,6 +14,7 @@ import {
   type CronFrequency
 } from "../cron";
 import type { AutomationCapabilities, AutomationRule, AutomationRun, NotificationChannel } from "../types";
+import { useCurrentUser } from "./CurrentUser";
 import { useDrawers } from "./DrawerContext";
 import { FieldHelp } from "./FieldHelp";
 import { Modal } from "./Modal";
@@ -82,6 +83,8 @@ export function AutomationRuleDrawer({
 }) {
   const queryClient = useQueryClient();
   const { openTunnelDrawer } = useDrawers();
+  // Whoever is not an admin only reads the rule and its runs.
+  const { isAdmin } = useCurrentUser();
   const isNew = ruleId === null;
   const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const [form, setForm] = useState<RuleForm>(() => emptyRuleForm(browserTimezone));
@@ -102,7 +105,8 @@ export function AutomationRuleDrawer({
   });
   const { data: channelData } = useQuery({
     queryKey: ["notifications", "channels"],
-    queryFn: () => api.get<{ channels: NotificationChannel[] }>("/api/notifications/channels")
+    queryFn: () => api.get<{ channels: NotificationChannel[] }>("/api/notifications/channels"),
+    enabled: isAdmin
   });
   const { data: ruleData } = useQuery({
     queryKey: ["automation", "rule", ruleId],
@@ -242,6 +246,7 @@ export function AutomationRuleDrawer({
 
   return <SideDrawer open title={title} focusKey={ruleId ?? "new-automation-rule"} onClose={onClose} width={width} onResize={onResize}>
     <div className="automation-drawer">
+      <fieldset className="automation-fields" disabled={!isAdmin}>
       <section className="automation-section">
         <header><h3>Identity</h3><span>The key is how MCP tools and logs refer to this rule.</span></header>
         <div className="automation-identity-grid">
@@ -301,6 +306,8 @@ export function AutomationRuleDrawer({
           </div>}
       </section>
 
+      </fieldset>
+
       <section className="automation-section">
         <header><h3>Script</h3><span>Does the whole rule: inspects, acts, sends through cfman.sendMessage, and returns what the run history should show.</span></header>
         {versions.length > 0 && <div className="script-version-timeline">{versions.map((entry) => <button
@@ -320,11 +327,11 @@ export function AutomationRuleDrawer({
           value={editorValue}
           language="javascript"
           height="420px"
-          readOnly={!viewingLatest}
+          readOnly={!isAdmin || !viewingLatest}
           typeDefinitions={capabilities?.typeDefinitions}
           onChange={(value) => setForm((current) => ({ ...current, scriptSource: value }))}
         />
-        {!isNew && <div className="script-editor-hint-row"><span className="script-editor-hint">{editorValue === latestSource
+        {isAdmin && !isNew && <div className="script-editor-hint-row"><span className="script-editor-hint">{editorValue === latestSource
           ? "No script changes"
           : viewingLatest
             ? `Saving creates version ${(latestVersion ?? 0) + 1}`
@@ -344,11 +351,11 @@ export function AutomationRuleDrawer({
         </div>}
       </section>
 
-      <div className="form-actions automation-form-actions">
+      {isAdmin && <div className="form-actions automation-form-actions">
         {!isNew && <button className="button button-danger" type="button" onClick={() => setDeleteOpen(true)}><Trash2 size={15} />Delete</button>}
         {!isNew && <button className="button button-secondary" type="button" disabled={run.isPending} onClick={() => run.mutate()}><Play size={15} />{run.isPending ? "Running..." : "Run now"}</button>}
         <button className="button button-primary" type="button" disabled={!canSave || save.isPending} onClick={() => save.mutate()}><Save size={15} />{save.isPending ? "Saving..." : isNew ? "Create rule" : "Save changes"}</button>
-      </div>
+      </div>}
 
       {!isNew && <section className="automation-section">
         <header><h3>Run history</h3><span>{runData?.pagination.total ?? 0} run(s)</span></header>

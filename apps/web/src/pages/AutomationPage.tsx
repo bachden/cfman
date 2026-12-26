@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "../api";
+import { useCurrentUser } from "../components/CurrentUser";
 import { useDrawers } from "../components/DrawerContext";
 import { PageHeader } from "../components/PageHeader";
 import { StatusBadge } from "../components/StatusBadge";
@@ -16,8 +17,9 @@ function formatTimestamp(value: string | null): string {
 export function AutomationPage() {
   const queryClient = useQueryClient();
   const { openAutomationRuleDrawer, openChannelDrawer } = useDrawers();
+  const { isAdmin } = useCurrentUser();
   const [searchParams, setSearchParams] = useSearchParams();
-  const tab = searchParams.get("tab") === "channels" ? "channels" : "rules";
+  const tab = isAdmin && searchParams.get("tab") === "channels" ? "channels" : "rules";
   const [search, setSearch] = useState("");
 
   const { data: ruleData, isLoading: rulesLoading } = useQuery({
@@ -27,7 +29,8 @@ export function AutomationPage() {
   });
   const { data: channelData, isLoading: channelsLoading } = useQuery({
     queryKey: ["notifications", "channels"],
-    queryFn: () => api.get<{ channels: NotificationChannel[] }>("/api/notifications/channels")
+    queryFn: () => api.get<{ channels: NotificationChannel[] }>("/api/notifications/channels"),
+    enabled: isAdmin
   });
 
   const refresh = useMutation({
@@ -56,15 +59,15 @@ export function AutomationPage() {
       eyebrow="Scheduled scripts"
       actions={<>
         <button className="button button-secondary" type="button" onClick={() => refresh.mutate()} disabled={refresh.isPending}><RefreshCw size={15} className={refresh.isPending ? "spin-icon" : undefined} />{refresh.isPending ? "Refreshing..." : "Refresh"}</button>
-        {tab === "rules"
+        {isAdmin && (tab === "rules"
           ? <button className="button button-primary" type="button" onClick={() => openAutomationRuleDrawer(null)}><Plus size={16} />New rule</button>
-          : <button className="button button-primary" type="button" onClick={() => openChannelDrawer(null)}><MessageSquarePlus size={16} />New channel</button>}
+          : <button className="button button-primary" type="button" onClick={() => openChannelDrawer(null)}><MessageSquarePlus size={16} />New channel</button>)}
       </>}
     />
-    <div className="page-tabs">
+    {isAdmin && <div className="page-tabs">
       <button type="button" className={tab === "rules" ? "active" : undefined} onClick={() => setSearchParams({}, { replace: true })}>Rules</button>
       <button type="button" className={tab === "channels" ? "active" : undefined} onClick={() => setSearchParams({ tab: "channels" }, { replace: true })}>Notification channels</button>
-    </div>
+    </div>}
     <div className="toolbar">
       <label className="search-box"><Search size={15} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={tab === "rules" ? "Search rules" : "Search notification channels"} /></label>
     </div>
@@ -82,7 +85,7 @@ export function AutomationPage() {
                 <td>{rule.enabled ? formatTimestamp(rule.nextRunAt) : "paused"}</td>
                 <td>{rule.lastRunStatus ? <div className="automation-last-run"><StatusBadge status={rule.lastRunStatus} /><span>{formatTimestamp(rule.lastRunAt)}</span></div> : "—"}</td>
                 <td onClick={(event) => event.stopPropagation()}>
-                  <label className="switch-control"><input type="checkbox" checked={rule.enabled} disabled={toggleRule.isPending} onChange={() => toggleRule.mutate(rule)} /><span /></label>
+                  <label className="switch-control"><input type="checkbox" checked={rule.enabled} disabled={!isAdmin || toggleRule.isPending} aria-label={`${rule.name} enabled`} onChange={() => toggleRule.mutate(rule)} /><span /></label>
                 </td>
               </tr>)}
         </tbody></table></div>

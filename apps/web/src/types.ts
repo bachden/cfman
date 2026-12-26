@@ -4,11 +4,19 @@ export type TunnelGrant = { tunnelId: string; level: AccessLevel };
 
 export type UserRole = "owner" | "admin" | "staff";
 
+export type StaffPermissions = {
+  maintain: boolean;
+  viewAutomation: boolean;
+  /** Folders of the file store they may change; "" is all of it. */
+  folders: string[];
+};
+
 export type User = {
   id: string;
   username: string;
   role: UserRole;
   mustChangePassword: boolean;
+  permissions: StaffPermissions;
 };
 
 export type TwoFactorStatus = { enabled: boolean; enabledAt: string | null; backupCodesLeft: number };
@@ -19,6 +27,8 @@ export type ManagedUser = User & {
   lastLoginAt: string | null;
   /** The tunnels a staff member may reach; empty for anyone else, who reaches every one. */
   tunnels: TunnelGrant[];
+  /** Where they may always write in the file store, on top of permissions.folders. */
+  ownFolder: string;
 };
 
 export type ExecutionVariables = Record<string, string>;
@@ -92,6 +102,9 @@ export type FolderListing = {
   path: string;
   parent: string | null;
   entries: StorageEntry[];
+  /** Whether the user may change what is in this folder. */
+  writable: boolean;
+  writeFolders: string[];
 };
 
 /** Staff only receive publicBaseUrl, configured, branding, fileStorage, mcp, and, once they were given a tunnel to run scripts on, executionVariables and secretVariables. */

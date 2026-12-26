@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { writeAudit } from "../lib/audit.js";
-import { requireAdmin } from "../lib/auth.js";
+import { requireAdmin, requireAutomationView } from "../lib/auth.js";
 import { AUTOMATION_CONTEXT_DOCS, automationTypeDefinitions } from "../lib/automation/context.js";
 import { describeCron, nextRuns, scheduleSchema, serverTimezone } from "../lib/automation/cron.js";
 import { runAutomationRule } from "../lib/automation/runner.js";
@@ -77,7 +77,7 @@ const runColumns = `run.id, run.rule_id AS "ruleId", run.sequence, run.trigger_s
        ), '[]'::jsonb) AS executions`;
 
 export async function automationRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/api/automation/capabilities", { preHandler: requireAdmin }, async () => ({
+  app.get("/api/automation/capabilities", { preHandler: requireAutomationView }, async () => ({
     context: AUTOMATION_CONTEXT_DOCS,
     defaultTimezone: serverTimezone,
     // Loaded into the rule editor so `cfman.` completes to exactly the calls
@@ -85,7 +85,7 @@ export async function automationRoutes(app: FastifyInstance): Promise<void> {
     typeDefinitions: automationTypeDefinitions()
   }));
 
-  app.post("/api/automation/cron/preview", { preHandler: requireAdmin }, async (request, reply) => {
+  app.post("/api/automation/cron/preview", { preHandler: requireAutomationView }, async (request, reply) => {
     const parsed = scheduleSchema.safeParse(request.body);
     if (!parsed.success) {
       const issue = parsed.error.issues[0];
@@ -99,7 +99,7 @@ export async function automationRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.get("/api/automation/rules", { preHandler: requireAdmin }, async (request) => {
+  app.get("/api/automation/rules", { preHandler: requireAutomationView }, async (request) => {
     const query = z.object({ search: z.string().trim().max(160).optional() }).parse(request.query);
     const values: unknown[] = [];
     const conditions: string[] = ["TRUE"];
@@ -119,7 +119,7 @@ export async function automationRoutes(app: FastifyInstance): Promise<void> {
     return { rules: result.rows };
   });
 
-  app.get("/api/automation/rules/:id", { preHandler: requireAdmin }, async (request, reply) => {
+  app.get("/api/automation/rules/:id", { preHandler: requireAutomationView }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const [ruleResult, versionsResult] = await Promise.all([
       pool.query(
@@ -254,7 +254,7 @@ export async function automationRoutes(app: FastifyInstance): Promise<void> {
     return summary;
   });
 
-  app.get("/api/automation/rules/:id/runs", { preHandler: requireAdmin }, async (request, reply) => {
+  app.get("/api/automation/rules/:id/runs", { preHandler: requireAutomationView }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const query = z.object({
       // Addresses one run directly, the way an execution links back to the run
@@ -297,7 +297,7 @@ export async function automationRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.get("/api/automation/runs/:runId", { preHandler: requireAdmin }, async (request, reply) => {
+  app.get("/api/automation/runs/:runId", { preHandler: requireAutomationView }, async (request, reply) => {
     const { runId } = z.object({ runId: z.string().uuid() }).parse(request.params);
     const result = await pool.query(
       `SELECT ${runColumns}, r.key AS "ruleKey", r.name AS "ruleName"

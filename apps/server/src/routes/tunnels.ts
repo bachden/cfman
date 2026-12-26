@@ -4,7 +4,7 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { writeAudit } from "../lib/audit.js";
 import { getPublicBaseUrl } from "../lib/app-settings.js";
-import { accessError, requireAdmin, requireTunnelAccess, requireUser } from "../lib/auth.js";
+import { accessError, requireAdmin, requireMaintenance, requireTunnelAccess, requireUser } from "../lib/auth.js";
 import { CloudflareClient } from "../lib/cloudflare.js";
 import { cloudflaredVersionNumber } from "../lib/cloudflared-release.js";
 import { describeComponents } from "../lib/component-upgrades.js";
@@ -2189,7 +2189,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
     return { success: refreshed === results.length, refreshed, failed: results.length - refreshed, results };
   });
 
-  app.post("/api/tunnels/:id/rdp/retry", { preHandler: requireAdmin }, async (request, reply) => {
+  app.post("/api/tunnels/:id/rdp/retry", { preHandler: requireMaintenance }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const tunnel = await pool.query("SELECT id, rdp_target_ip FROM tunnels WHERE id = $1", [id]);
     if (!tunnel.rowCount) return reply.code(404).send({ error: "Tunnel not found" });
@@ -2256,7 +2256,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.post("/api/tunnels/:id/ssh/retry", { preHandler: requireAdmin }, async (request, reply) => {
+  app.post("/api/tunnels/:id/ssh/retry", { preHandler: requireMaintenance }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const tunnel = await pool.query("SELECT id FROM tunnels WHERE id = $1", [id]);
     if (!tunnel.rowCount) return reply.code(404).send({ error: "Tunnel not found" });
@@ -2265,7 +2265,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
     return result;
   });
 
-  app.post("/api/tunnels/:id/diagnose", { preHandler: requireAdmin }, async (request, reply) => {
+  app.post("/api/tunnels/:id/diagnose", { preHandler: requireMaintenance }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const enrollment = await pool.query(
       `SELECT id, platform FROM enrollments

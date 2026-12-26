@@ -5,6 +5,7 @@ import { z } from "zod";
 import { writeAudit } from "../lib/audit.js";
 import { requireUser } from "../lib/auth.js";
 import { pool } from "../lib/database.js";
+import { assertMayWrite, mayWriteIn, permissionsOf } from "../lib/staff-permissions.js";
 import { decryptSecret } from "../lib/security.js";
 import { fileStorageInfo, fileStorageSettings, getMaxUploadBytes, tunnelUploadRootById } from "../lib/storage/index.js";
 import {
@@ -118,7 +119,8 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
 
     instance.get("/api/files", { preHandler: requireUser }, async (request) => {
       const query = pathQuery.parse(request.query);
-      return { storage: await fileStorageSettings(), ...(await listFolder(query.path)) };
+      const [storage, listing, { folders }] = await Promise.all([fileStorageSettings(), listFolder(query.path), permissionsOf(request.authUser!)]);
+      return { storage, ...listing, writable: mayWriteIn(folders, listing.path), writeFolders: folders };
     });
 
     instance.get("/api/files/stat", { preHandler: requireUser }, async (request) => {
@@ -140,6 +142,7 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
 
     instance.post("/api/files/data", { preHandler: requireUser }, async (request, reply) => {
       const body = inlineWriteBody.parse(request.body);
+      await assertMayWrite(request.authUser!, body.path);
       const file = await writeFileInline(body.path, body.content, { encoding: body.encoding, contentType: body.contentType });
       await writeAudit({
         actorUserId: request.authUser!.id,
@@ -154,6 +157,7 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
 
     instance.post("/api/files/upload-urls", { preHandler: requireUser }, async (request, reply) => {
       const body = uploadUrlBody.parse(request.body);
+      await assertMayWrite(request.authUser!, body.folder);
       const created = await createUploadUrl({ ...body, userId: request.authUser!.id, mcpTokenId: request.authUser!.mcpTokenId });
       await writeAudit({
         actorUserId: request.authUser!.id,
@@ -168,6 +172,7 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
 
     instance.post("/api/files/folders", { preHandler: requireUser }, async (request, reply) => {
       const body = folderBody.parse(request.body);
+      await assertMayWrite(request.authUser!, body.path);
       const folder = await createFolder(body.path);
       await writeAudit({
         actorUserId: request.authUser!.id,
@@ -182,6 +187,8 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
 
     instance.post("/api/files/move", { preHandler: requireUser }, async (request) => {
       const body = moveBody.parse(request.body);
+      await assertMayWrite(request.authUser!, body.from, true);
+      await assertMayWrite(request.authUser!, body.to);
       const moved = await movePath(body.from, body.to);
       await writeAudit({
         actorUserId: request.authUser!.id,
@@ -196,6 +203,7 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
 
     instance.delete("/api/files", { preHandler: requireUser }, async (request) => {
       const query = deleteQuery.parse(request.query);
+      await assertMayWrite(request.authUser!, query.path, true);
       const removed = await removePath(query.path, { recursive: query.recursive ?? false });
       await writeAudit({
         actorUserId: request.authUser!.id,
@@ -270,6 +278,7 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
 
     instance.put("/api/files/content", { preHandler: requireUser }, async (request, reply) => {
       const query = requiredPathQuery.parse(request.query);
+      await assertMayWrite(request.authUser!, query.path);
       const maxBytes = await getMaxUploadBytes();
       assertUploadSize(request, maxBytes);
       const upload = await spoolUpload(uploadBody(request), maxBytes);
@@ -323,6 +332,8 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
       if (!grant) return reply.code(401).send({ error: "This upload URL is invalid or has expired" });
       if (!joinStoragePath(name)) throw new StorageError("Append the file name to the upload URL", 400);
       const path = enforceWriteRoot(joinStoragePath(grant.folder, name), grant.folder);
+      // Whoever made the URL may have lost the folder since.
+      await assertMayWrite({ id: grant.createdBy, role: grant.creatorRole }, path);
       const maxBytes = await getMaxUploadBytes();
       assertUploadSize(request, maxBytes);
       if (!grant.overwrite && await statPath(path)) {

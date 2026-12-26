@@ -1250,3 +1250,10 @@ tbody tr:hover td { background: #fbfcfb; }
 .access-levels { margin: 0; padding-left: 16px; }
 .access-self-warning { color: #8d4234; font-weight: 700; }
 .access-picker-head > span { color: var(--muted); font-size: 10px; white-space: nowrap; }
+.automation-fields { display: contents; }
+.file-write-note { margin-bottom: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; }
+.file-write-note button { padding: 2px 8px; color: var(--ink); background: var(--surface-soft); border: 1px solid var(--line); border-radius: 5px; font-size: 11px; cursor: pointer; }
+.file-write-note button:disabled { opacity: .6; cursor: default; }
+.permission-row { display: flex; align-items: flex-start; gap: 9px; cursor: pointer; font-size: 12px; }
+.permission-row input { flex: 0 0 auto; width: auto; margin: 2px 0 0; }
+.permission-row small { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; }

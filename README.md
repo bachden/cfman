@@ -156,7 +156,7 @@ npm run dev
 | --- | --- |
 | Owner | Everything, including adding and removing admins. There is exactly one; `root` is created as the owner. |
 | Admin | Everything except adding, removing, or resetting admins and the owner. |
-| Staff | The tunnels an owner or admin gives them, the script library, and the file store. |
+| Staff | The tunnels an owner or admin gives them, the script library, and the file store, plus the permissions below. |
 
 Manage accounts under **Users**. Everyone changes their own password and signs out under **My profile**, opened from their name at the bottom of the sidebar. The owner can transfer ownership to any other user, and becomes an admin by doing so.
 
@@ -168,7 +168,7 @@ Each tunnel is given at one of three levels, and each level includes the ones be
 | Operate | Run approved scripts, alone or in bulk, read the variables that apply to it, and cancel the runs they started. |
 | Full | Run inline scripts and their own unapproved versions, transfer files, open browser RDP or SSH, and cancel any run. This is control of the machine. |
 
-No level lets staff add, delete, enroll, upgrade, or reconfigure tunnels. Do not give Full on the machine cfman runs on: it is control of cfman.
+No level lets staff add, delete, enroll, or reconfigure tunnels. Do not give Full on the machine cfman runs on: it is control of cfman.
 
 The levels do not reach Cloudflare Access, which guards browser RDP and SSH: below Full cfman hides their address, but anyone among the account's operator emails who knows it can still open it. Someone at Full needs their email in that list.
 
@@ -182,9 +182,19 @@ The script library is shared by every user: everyone reads and runs what is in i
 
 Scripts are archived, not deleted. An archived script cannot run, not even from an automation rule; its versions and run history stay, its name becomes free, and an admin can restore it.
 
-Staff bulk runs only target the tunnels they have at least Operate access to, and staff only see runs on those tunnels. Automation rules stay with admins.
+Staff bulk runs only target the tunnels they have at least Operate access to, and staff only see runs on those tunnels.
 
-The file store is open to every user: staff can browse, upload, rename, and delete anything in it. Only an admin can change the upload limit or send a stored file to a notification channel.
+Staff read the whole file store, but upload, rename, and delete only in a folder of their own, `staff/<username>`, and in folders they were given. Only an admin can change the upload limit or send a stored file to a notification channel.
+
+Three more permissions are given per staff member, under **Users → Permissions**. All are off for a new one:
+
+| Permission | Staff can |
+| --- | --- |
+| Maintain tunnels | Upgrade the command agent and `cloudflared`, retry RDP and SSH, and issue diagnostic commands, on tunnels they have at Operate or Full. |
+| View automation | Read every automation rule, its script, and the output of its runs, which may concern tunnels they were not given. Changing and running rules stays with admins. |
+| Change files | Write in the folders listed for them, or in the whole store. Staff added before this permission existed keep the whole store until an admin lowers it. |
+
+A machine enrolled in cfman can read the file store as well, so do not keep in it what staff must not see.
 
 With Operate access staff can map any variable that applies to a tunnel, global and account variables included, to a script argument, and so read its value. Mark a variable as secret, with the lock beside its value, to prevent that:
 

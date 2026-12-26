@@ -3,6 +3,7 @@ import { config } from "../config.js";
 import { pool } from "./database.js";
 import { createOpaqueToken, hashToken } from "./security.js";
 import { authenticateMcpToken } from "./mcp-access.js";
+import { permissionsOf } from "./staff-permissions.js";
 import { allows, isStaff, tunnelAccessLevel, type AccessLevel } from "./staff-access.js";
 
 export const SESSION_COOKIE = "cfman_session";
@@ -112,6 +113,20 @@ export function requireTunnelAccess(needed: AccessLevel) {
     if (!level) await reply.code(404).send({ error: "Tunnel not found" });
     else if (!allows(level, needed)) await reply.code(403).send({ error: accessError(needed) });
   };
+}
+
+/** Owner, admin, or staff who may read automation. */
+export async function requireAutomationView(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  await requireUser(request, reply);
+  if (reply.sent || !request.authUser) return;
+  if (!(await permissionsOf(request.authUser)).viewAutomation) await reply.code(403).send({ error: "Only an administrator can do this" });
+}
+
+/** Owner, admin, or staff who maintain machines and can operate the tunnel in the path. */
+export async function requireMaintenance(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  await requireTunnelAccess("operate")(request, reply);
+  if (reply.sent || !request.authUser) return;
+  if (!(await permissionsOf(request.authUser)).maintain) await reply.code(403).send({ error: "This needs the maintenance permission. Ask an administrator" });
 }
 
 export const accessError = (needed: AccessLevel) => `This needs ${needed === "full" ? "Full" : "Operate"} access to the tunnel. Ask an administrator`;

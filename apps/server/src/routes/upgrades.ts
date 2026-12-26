@@ -1,6 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { requireAdmin } from "../lib/auth.js";
+import { accessError, requireMaintenance, requireUser } from "../lib/auth.js";
+import { allows, tunnelAccessLevels } from "../lib/staff-access.js";
+import { permissionsOf } from "../lib/staff-permissions.js";
 import { CLOUDFLARED_VERSION_PATTERN } from "../lib/cloudflared-release.js";
 import { buildUpgradeScript, listUpgrades, probeUpgradingTunnel, recordUpgradeReport, startUpgrade, UPGRADE_COMPONENTS, UpgradeError, type StartedUpgrade } from "../lib/component-upgrades.js";
 
@@ -20,13 +22,13 @@ const reportSchema = z.object({
 });
 
 export async function upgradeRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/api/tunnels/:id/upgrades", { preHandler: requireAdmin }, async (request) => {
+  app.get("/api/tunnels/:id/upgrades", { preHandler: requireMaintenance }, async (request) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const { limit } = z.object({ limit: z.coerce.number().int().min(1).max(50).default(10) }).parse(request.query);
     return { upgrades: await listUpgrades(id, limit) };
   });
 
-  app.post("/api/tunnels/:id/upgrades", { preHandler: requireAdmin }, async (request, reply) => {
+  app.post("/api/tunnels/:id/upgrades", { preHandler: requireMaintenance }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = upgradeSchema.parse(request.body);
     try {
@@ -37,8 +39,13 @@ export async function upgradeRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.post("/api/tunnels/upgrades/bulk", { preHandler: requireAdmin }, async (request, reply) => {
+  app.post("/api/tunnels/upgrades/bulk", { preHandler: requireUser }, async (request, reply) => {
     const { tunnelIds, ...body } = bulkUpgradeSchema.parse(request.body);
+    const user = request.authUser!;
+    if (!(await permissionsOf(user)).maintain) return reply.code(403).send({ error: "This needs the maintenance permission. Ask an administrator" });
+    const levels = await tunnelAccessLevels(user, tunnelIds);
+    if (tunnelIds.some((id) => !levels.has(id.toLowerCase()))) return reply.code(404).send({ error: "Tunnel not found" });
+    if ([...levels.values()].some((level) => !allows(level, "operate"))) return reply.code(403).send({ error: accessError("operate") });
     const pending = [...new Set(tunnelIds)];
     const results: Array<{ tunnelId: string; started: boolean; error?: string } & Partial<StartedUpgrade>> = [];
     const worker = async () => {

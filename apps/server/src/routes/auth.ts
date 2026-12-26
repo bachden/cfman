@@ -1,3 +1,4 @@
+import { permissionsOf } from "../lib/staff-permissions.js";
 import bcrypt from "bcryptjs";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -46,7 +47,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     }
     await createSession(user.id, request, reply);
     await writeAudit({ actorUserId: user.id, action: "auth.login", entityType: "user", entityId: user.id, ...(method ? { details: { twoFactor: method } } : {}), ipAddress: request.ip });
-    return { user: { id: user.id, username: user.username, role: user.role, mustChangePassword: user.must_change_password } };
+    return { user: { id: user.id, username: user.username, role: user.role, mustChangePassword: user.must_change_password, permissions: await permissionsOf(user) } };
   });
 
   app.get("/api/auth/me", { preHandler: requireUser }, async (request) => ({
@@ -54,7 +55,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       id: request.authUser!.id,
       username: request.authUser!.username,
       role: request.authUser!.role,
-      mustChangePassword: request.authUser!.mustChangePassword
+      mustChangePassword: request.authUser!.mustChangePassword,
+      permissions: await permissionsOf(request.authUser!)
     }
   }));
 

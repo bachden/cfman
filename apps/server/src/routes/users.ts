@@ -6,6 +6,8 @@ import { writeAudit } from "../lib/audit.js";
 import { requireAdminSession } from "../lib/auth.js";
 import { pool, withTransaction } from "../lib/database.js";
 import { ACCESS_LEVELS, replaceTunnelAccess } from "../lib/staff-access.js";
+import { ownFolder, saveStaffPermissions } from "../lib/staff-permissions.js";
+import { normalizeStoragePath } from "../lib/storage/paths.js";
 import { removeTwoFactor } from "../lib/two-factor.js";
 import type { AuthUser, UserRole } from "../types.js";
 
@@ -18,6 +20,16 @@ const accessSchema = z.object({
   tunnels: z.array(z.object({ tunnelId: z.string().uuid().toLowerCase(), level: z.enum(ACCESS_LEVELS) })).max(5_000)
     .refine((grants) => new Set(grants.map((grant) => grant.tunnelId)).size === grants.length, "A tunnel can only be listed once")
 });
+const permissionsSchema = z.object({
+  maintain: z.boolean(),
+  viewAutomation: z.boolean(),
+  folders: z.array(z.string().max(2_000)).max(100).transform((folders) => {
+    const paths = [...new Set(folders.map(normalizeStoragePath))];
+    // The whole store makes any other folder redundant.
+    return paths.includes("") ? [""] : paths;
+  })
+});
+const NO_PERMISSIONS = { maintain: false, viewAutomation: false, folders: [] };
 const userParams = z.object({ id: z.string().uuid() });
 
 class UserError extends Error {
@@ -59,11 +71,12 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       `SELECT u.id, u.username, u.role, u.must_change_password AS "mustChangePassword", u.created_at AS "createdAt",
               EXISTS (SELECT 1 FROM user_two_factor f WHERE f.user_id = u.id AND f.enabled_at IS NOT NULL) AS "twoFactorEnabled",
               (SELECT max(l.created_at) FROM audit_logs l WHERE l.actor_user_id = u.id AND l.action = 'auth.login') AS "lastLoginAt",
-              COALESCE((SELECT jsonb_agg(jsonb_build_object('tunnelId', a.tunnel_id, 'level', a.level)) FROM staff_tunnel_access a WHERE a.user_id = u.id), '[]'::jsonb) AS "tunnels"
+              COALESCE((SELECT jsonb_agg(jsonb_build_object('tunnelId', a.tunnel_id, 'level', a.level)) FROM staff_tunnel_access a WHERE a.user_id = u.id), '[]'::jsonb) AS "tunnels",
+              jsonb_build_object('maintain', u.may_maintain, 'viewAutomation', u.may_view_automation, 'folders', u.file_folders) AS permissions
          FROM users u
         ORDER BY array_position(ARRAY['owner', 'admin', 'staff'], u.role), lower(u.username)`
     );
-    return { users: result.rows };
+    return { users: result.rows.map((user) => ({ ...user, ownFolder: ownFolder(user.username) })) };
   });
 
   app.post("/api/users", guard, async (request, reply) => {
@@ -93,8 +106,9 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       const target = await lockManagedUser(client, actor, id);
       if (target.role === role) return;
       await client.query("UPDATE users SET role = $1, updated_at = now() WHERE id = $2", [role, id]);
-      // The tunnels given to them do not outlive the role.
+      // What was given to them as staff does not outlive the role.
       await replaceTunnelAccess(client, id, [], actor.id);
+      await saveStaffPermissions(client, id, NO_PERMISSIONS);
       await writeAudit({ actorUserId: actor.id, action: "user.role_changed", entityType: "user", entityId: id, details: { username: target.username, from: target.role, to: role }, ipAddress: request.ip }, client);
     });
     return { success: true };
@@ -155,7 +169,19 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       await client.query("UPDATE users SET role = 'admin', updated_at = now() WHERE id = $1", [actor.id]);
       await client.query("UPDATE users SET role = 'owner', updated_at = now() WHERE id = $1", [target.id]);
       await replaceTunnelAccess(client, target.id, [], actor.id);
+      await saveStaffPermissions(client, target.id, NO_PERMISSIONS);
       await writeAudit({ actorUserId: actor.id, action: "user.ownership_transferred", entityType: "user", entityId: target.id, details: { from: actor.username, to: target.username, previousRole: target.role }, ipAddress: request.ip }, client);
+    });
+    return { success: true };
+  });
+
+  app.put("/api/users/:id/permissions", guard, async (request) => {
+    const { id } = userParams.parse(request.params);
+    const permissions = permissionsSchema.parse(request.body);
+    await withTransaction(async (client) => {
+      const target = await lockStaff(client, request.authUser!, id);
+      await saveStaffPermissions(client, id, permissions);
+      await writeAudit({ actorUserId: request.authUser!.id, action: "user.permissions_updated", entityType: "user", entityId: id, details: { username: target.username, ...permissions }, ipAddress: request.ip }, client);
     });
     return { success: true };
   });

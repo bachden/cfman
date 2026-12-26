@@ -34,7 +34,7 @@ const navigation = [
 ];
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { username, role, isAdmin } = useCurrentUser();
+  const { username, role, isAdmin, permissions } = useCurrentUser();
   const [menuOpen, setMenuOpen] = useState(false);
   const { data } = useQuery({
     queryKey: ["settings"],
@@ -64,7 +64,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <button className="sidebar-close" type="button" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><X size={19} /></button>
         </div>
         <nav>
-          {navigation.filter((item) => isAdmin || item.staff).map(({ to, label, icon: Icon }) => (
+          {navigation.filter((item) => isAdmin || item.staff || (item.to === "/automation" && permissions.viewAutomation)).map(({ to, label, icon: Icon }) => (
             <NavLink key={to} to={to} end={to === "/"} onClick={() => setMenuOpen(false)}>
               <Icon size={17} />
               <span>{label}</span>

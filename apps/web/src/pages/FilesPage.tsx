@@ -5,6 +5,7 @@ import {
   Download,
   File as FileIcon,
   Folder,
+  FolderPen,
   FolderPlus,
   HardDrive,
   Pencil,
@@ -161,9 +162,17 @@ export function FilesPage() {
   const onDrop = (event: DragEvent<HTMLElement>) => {
     event.preventDefault();
     setDropActive(false);
+    if (!writable) {
+      toast.error("You can read this folder but not change it");
+      return;
+    }
     void upload([...event.dataTransfer.files]);
   };
 
+  // Staff read the whole store but change only the folders given to them.
+  const writable = data?.writable ?? false;
+  const writeFolders = (data?.writeFolders ?? []).filter(Boolean);
+  const mayReplace = (entry: StorageEntry) => writable && !writeFolders.includes(entry.path);
   const storage = data?.storage;
   const entries = data?.entries ?? [];
   const term = search.trim().toLowerCase();
@@ -176,8 +185,8 @@ export function FilesPage() {
       eyebrow="File storage"
       actions={<>
         <button className="button button-secondary" type="button" onClick={() => refresh.mutate()} disabled={refresh.isPending}><RefreshCw size={15} className={refresh.isPending ? "spin-icon" : undefined} />{refresh.isPending ? "Refreshing..." : "Refresh"}</button>
-        <button className="button button-secondary" type="button" onClick={() => { setNewFolderName(""); setNewFolderOpen(true); }}><FolderPlus size={16} />New folder</button>
-        <button className="button button-primary" type="button" disabled={Boolean(uploading)} onClick={() => fileInput.current?.click()}>
+        <button className="button button-secondary" type="button" disabled={!writable} onClick={() => { setNewFolderName(""); setNewFolderOpen(true); }}><FolderPlus size={16} />New folder</button>
+        <button className="button button-primary" type="button" disabled={!writable || Boolean(uploading)} onClick={() => fileInput.current?.click()}>
           <Upload size={16} />{uploading ? `Uploading ${uploading.done}/${uploading.total}...` : "Upload"}
         </button>
       </>}
@@ -217,9 +226,14 @@ export function FilesPage() {
       </span>}
     </div>
 
+    {!isAdmin && data && !data.writeFolders.includes("") && <div className="file-write-note">
+      <FolderPen size={14} /><span>{writable ? "You can change what is in this folder. Your folders:" : "You can read this folder but not change it. You can write in:"}</span>
+      {writeFolders.map((folder) => <button key={folder} type="button" disabled={folder === path} onClick={() => navigate(folder)}>{folder}</button>)}
+    </div>}
+
     <section
       className={`panel table-panel file-table-panel ${dropActive ? "file-drop-active" : ""}`}
-      onDragOver={(event) => { event.preventDefault(); setDropActive(true); }}
+      onDragOver={(event) => { event.preventDefault(); if (writable) setDropActive(true); }}
       onDragLeave={() => setDropActive(false)}
       onDrop={onDrop}
     >
@@ -229,7 +243,7 @@ export function FilesPage() {
           : error
             ? <tr><td colSpan={5}><div className="quiet-empty">{error instanceof Error ? error.message : "Unable to read this folder"}</div></td></tr>
             : visible.length === 0
-              ? <tr><td colSpan={5}><div className="quiet-empty">{term ? "Nothing in this folder matches." : "This folder is empty. Drop files here or use Upload."}</div></td></tr>
+              ? <tr><td colSpan={5}><div className="quiet-empty">{term ? "Nothing in this folder matches." : writable ? "This folder is empty. Drop files here or use Upload." : "This folder is empty."}</div></td></tr>
               : visible.map((entry) => <tr
                 key={entry.path}
                 className="data-row"
@@ -248,8 +262,8 @@ export function FilesPage() {
                   <CopyButton value={entry.path} label="Copy path" iconOnly />
                   {entry.kind === "file" && <a className="icon-button" href={contentUrl(entry.path, true)} title="Download" aria-label={`Download ${entry.name}`}><Download size={15} /></a>}
                   {isAdmin && entry.kind === "file" && <button className="icon-button" type="button" title="Send to a notification channel" aria-label={`Send ${entry.name} to a notification channel`} onClick={() => { setSending(entry); setCaption(""); }}><Send size={15} /></button>}
-                  <button className="icon-button" type="button" title="Rename" aria-label={`Rename ${entry.name}`} onClick={() => { setRenaming(entry); setRenameValue(entry.name); }}><Pencil size={15} /></button>
-                  <button className="icon-button" type="button" title="Delete" aria-label={`Delete ${entry.name}`} onClick={() => setDeleting(entry)}><Trash2 size={15} /></button>
+                  {mayReplace(entry) && <><button className="icon-button" type="button" title="Rename" aria-label={`Rename ${entry.name}`} onClick={() => { setRenaming(entry); setRenameValue(entry.name); }}><Pencil size={15} /></button>
+                  <button className="icon-button" type="button" title="Delete" aria-label={`Delete ${entry.name}`} onClick={() => setDeleting(entry)}><Trash2 size={15} /></button></>}
                 </div></td>
               </tr>)}
       </tbody></table></div>

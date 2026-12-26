@@ -29,7 +29,7 @@ type TunnelRefreshResponse = {
 export function TunnelsPage() {
   const queryClient = useQueryClient();
   const { openTunnelDrawer } = useDrawers();
-  const { isAdmin } = useCurrentUser();
+  const { isAdmin, permissions } = useCurrentUser();
   const [onboardOpen, setOnboardOpen] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [cloneSource, setCloneSource] = useState<TunnelCloneSource | null>(null);
@@ -63,7 +63,7 @@ export function TunnelsPage() {
         matches.push(...result.tunnels);
         last = result.pagination.totalPages;
       }
-      return matches;
+      return matches.filter((tunnel) => tunnel.accessLevel !== "view");
     },
     enabled: upgradeOpen,
     refetchInterval: (query) => query.state.data?.some((tunnel) => upgradeInProgress(tunnel)) ? 3000 : false
@@ -113,7 +113,7 @@ export function TunnelsPage() {
   const lastResult = pagination ? Math.min(pagination.page * pagination.pageSize, pagination.total) : 0;
   return (
     <div className="page">
-      <PageHeader title="Tunnels" eyebrow="Tunnel inventory" actions={<><button className="button button-secondary" onClick={refreshAll} disabled={refreshingIds.size > 0 || !data?.tunnels.length}><RefreshCw size={15} className={refreshingIds.size > 0 ? "spin-icon" : undefined} />{refreshingIds.size > 0 ? "Refreshing..." : "Refresh"}</button>{isAdmin && <><button className="button button-secondary" type="button" onClick={() => setUpgradeOpen(true)} disabled={!data?.tunnels.length}><ArrowUpCircle size={15} />Upgrade</button><button className="button button-primary" type="button" onClick={() => { setCloneSource(null); setOnboardOpen(true); }}><Plus size={16} />Onboard tunnel</button></>}</>} />
+      <PageHeader title="Tunnels" eyebrow="Tunnel inventory" actions={<><button className="button button-secondary" onClick={refreshAll} disabled={refreshingIds.size > 0 || !data?.tunnels.length}><RefreshCw size={15} className={refreshingIds.size > 0 ? "spin-icon" : undefined} />{refreshingIds.size > 0 ? "Refreshing..." : "Refresh"}</button>{permissions.maintain && <button className="button button-secondary" type="button" onClick={() => setUpgradeOpen(true)} disabled={!data?.tunnels.some((tunnel) => tunnel.accessLevel !== "view")}><ArrowUpCircle size={15} />Upgrade</button>}{isAdmin && <button className="button button-primary" type="button" onClick={() => { setCloneSource(null); setOnboardOpen(true); }}><Plus size={16} />Onboard tunnel</button>}</>} />
       <OnboardTunnelDialog open={onboardOpen} cloneSource={cloneSource} onClose={() => { setOnboardOpen(false); setCloneSource(null); }} />
       <UpgradeDialog open={upgradeOpen} tunnels={upgradeData ?? []} onClose={() => setUpgradeOpen(false)} />
       <div className="toolbar">
