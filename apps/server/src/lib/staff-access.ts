@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import type { AuthUser } from "../types.js";
 import { pool } from "./database.js";
+import { staffRdpUrl } from "./remote-access.js";
 import { withoutSecretValues } from "./secret-variables.js";
 
 /**
@@ -64,10 +65,14 @@ function staffVariables(owner: Record<string, any>, level: AccessLevel) {
 }
 
 /** The tunnel as its reader may see it, saying which level that is. */
-export function limitTunnel<T extends Record<string, any>>(tunnel: T, level: AccessLevel, staff: boolean) {
-  if (!staff) return { ...tunnel, accessLevel: level };
+export function limitTunnel<T extends Record<string, any>>(tunnel: T, level: AccessLevel, user: Pick<AuthUser, "role" | "email">) {
+  if (!isStaff(user)) return { ...tunnel, accessLevel: level };
+  // Remote desktop has an address of its own for staff whom cfman lets in.
+  const { rdpStaffHostname, rdpUrl } = tunnel;
   return {
     ...tunnel,
+    rdpStaffHostname: null,
+    ...(user.email && rdpStaffHostname && rdpUrl ? { rdpUrl: staffRdpUrl(rdpUrl, rdpStaffHostname) } : {}),
     accessLevel: level,
     ...staffVariables(tunnel, level),
     ...(tunnel.enrollments ? { enrollments: tunnel.enrollments.map((enrollment: Record<string, any>) => ({ ...enrollment, ...staffVariables(enrollment, level) })) } : {}),

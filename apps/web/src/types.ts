@@ -29,6 +29,10 @@ export type ManagedUser = User & {
   tunnels: TunnelGrant[];
   /** Where they may always write in the file store, on top of permissions.folders. */
   ownFolder: string;
+  /** How Cloudflare Access knows a staff member, for remote desktop and SSH. */
+  email: string | null;
+  /** Accounts that name this email as an operator, which opens every tunnel in them. */
+  operatorOf: string[];
 };
 
 export type ExecutionVariables = Record<string, string>;

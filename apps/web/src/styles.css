@@ -1257,3 +1257,4 @@ tbody tr:hover td { background: #fbfcfb; }
 .permission-row { display: flex; align-items: flex-start; gap: 9px; cursor: pointer; font-size: 12px; }
 .permission-row input { flex: 0 0 auto; width: auto; margin: 2px 0 0; }
 .permission-row small { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; }
+.remote-access-failure { display: block; margin-top: 4px; }

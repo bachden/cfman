@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRightLeft, KeyRound, Plus, Search, ShieldCheck, SlidersHorizontal, Smartphone, Trash2, UserCog } from "lucide-react";
+import { ArrowRightLeft, KeyRound, Mail, Plus, Search, ShieldCheck, SlidersHorizontal, Smartphone, Trash2, UserCog } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { api } from "../api";
@@ -15,7 +15,9 @@ const LEVELS: Array<{ value: AccessLevel; label: string; help: string }> = [
   { value: "full", label: "Full", help: "also run inline scripts, transfer files, and open remote desktop or SSH" }
 ];
 
-type Dialog = { kind: "access" | "permissions" | "password" | "two-factor" | "role" | "delete" | "transfer"; user: ManagedUser };
+type PendingRemoteAccess = { tunnelId: string; displayName: string; error: string | null };
+
+type Dialog = { kind: "access" | "permissions" | "email" | "password" | "two-factor" | "role" | "delete" | "transfer"; user: ManagedUser };
 
 const field = (event: FormEvent<HTMLFormElement>, name: string) => new FormData(event.currentTarget).get(name)?.toString() ?? "";
 
@@ -29,8 +31,15 @@ export function UsersPage() {
   const queryClient = useQueryClient();
   const me = useCurrentUser();
   const [creating, setCreating] = useState(false);
+  const [newRole, setNewRole] = useState("staff");
   const [dialog, setDialog] = useState<Dialog | null>(null);
-  const { data, isLoading, error } = useQuery({ queryKey: ["users"], queryFn: () => api.get<{ users: ManagedUser[] }>("/api/users") });
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["users"],
+    queryFn: () => api.get<{ users: ManagedUser[]; pendingRemoteAccess: PendingRemoteAccess[] }>("/api/users"),
+    refetchInterval: (query) => query.state.data?.pendingRemoteAccess.length ? 5_000 : false
+  });
+  const pendingAccess = data?.pendingRemoteAccess ?? [];
+  const failedAccess = pendingAccess.filter((item) => item.error);
 
   const action = useMutation({
     mutationFn: ({ run }: { run: () => Promise<unknown>; done: string }) => run(),
@@ -54,13 +63,18 @@ export function UsersPage() {
   const cancel = <button className="button button-secondary cancel-button-left" type="button" onClick={() => { close(); setCreating(false); }}>Cancel</button>;
 
   return <div className="page">
-    <PageHeader title="Users" eyebrow="Accounts and access" actions={<button className="button button-primary" type="button" onClick={() => setCreating(true)}><Plus size={16} />Add user</button>} />
+    <PageHeader title="Users" eyebrow="Accounts and access" actions={<button className="button button-primary" type="button" onClick={() => { setNewRole("staff"); setCreating(true); }}><Plus size={16} />Add user</button>} />
+    {pendingAccess.length > 0 && <div className={failedAccess.length ? "inline-alert" : "inline-note"} role="status">
+      {failedAccess.length
+        ? <span>Who may open remote desktop and SSH in Cloudflare does not match what is set here on some tunnels. cfman tries again every five minutes.{failedAccess.map((item) => <span className="remote-access-failure" key={item.tunnelId}><strong>{item.displayName}</strong>: {item.error}</span>)}</span>
+        : <span>Updating who may open remote desktop and SSH in Cloudflare on {pendingAccess.length} tunnel{pendingAccess.length === 1 ? "" : "s"}...</span>}
+    </div>}
     <section className="panel table-panel">
       <div className="table-scroll"><table><thead><tr><th>User</th><th>Role</th><th>2FA</th><th>Tunnels</th><th>Last sign-in</th><th>Added</th><th aria-label="Actions" /></tr></thead><tbody>
         {isLoading || error
           ? <tr><td colSpan={7}><div className="quiet-empty">{error instanceof Error ? error.message : "Loading users..."}</div></td></tr>
           : data?.users.map((user) => <tr key={user.id}>
-            <td><div className="primary-cell"><strong>{user.username}{user.id === me.id ? " (you)" : ""}</strong>{user.mustChangePassword && <span>Has not changed the initial password</span>}</div></td>
+            <td><div className="primary-cell"><strong>{user.username}{user.id === me.id ? " (you)" : ""}</strong>{user.email && <span>{user.email}</span>}{user.mustChangePassword && <span>Has not changed the initial password</span>}</div></td>
             <td><span className="scope-badge">{ROLE_LABELS[user.role]}</span></td>
             <td>{user.twoFactorEnabled ? "On" : "Off"}</td>
             <td>{tunnelCount(user)}</td>
@@ -69,6 +83,7 @@ export function UsersPage() {
             <td><div className="file-row-actions">
               {user.role === "staff" && <button className="icon-button" type="button" title="Choose tunnels" aria-label={`Choose tunnels of ${user.username}`} onClick={() => setDialog({ kind: "access", user })}><SlidersHorizontal size={15} /></button>}
               {user.role === "staff" && <button className="icon-button" type="button" title="Permissions" aria-label={`Permissions of ${user.username}`} onClick={() => setDialog({ kind: "permissions", user })}><ShieldCheck size={15} /></button>}
+              {user.role === "staff" && <button className="icon-button" type="button" title="Email for remote access" aria-label={`Email of ${user.username}`} onClick={() => setDialog({ kind: "email", user })}><Mail size={15} /></button>}
               {manageable(user) && <button className="icon-button" type="button" title="Reset password" aria-label={`Reset password of ${user.username}`} onClick={() => setDialog({ kind: "password", user })}><KeyRound size={15} /></button>}
               {manageable(user) && user.twoFactorEnabled && <button className="icon-button" type="button" title="Reset two-factor authentication" aria-label={`Reset two-factor authentication of ${user.username}`} onClick={() => setDialog({ kind: "two-factor", user })}><Smartphone size={15} /></button>}
               {me.isOwner && user.role !== "owner" && <button className="icon-button" type="button" title={user.role === "admin" ? "Make staff" : "Make admin"} aria-label={`${user.role === "admin" ? "Make staff" : "Make admin"}: ${user.username}`} onClick={() => setDialog({ kind: "role", user })}><UserCog size={15} /></button>}
@@ -82,12 +97,13 @@ export function UsersPage() {
     <Modal open={creating} title="Add user" onClose={() => setCreating(false)}>
       <form className="form-stack" onSubmit={(event) => {
         event.preventDefault();
-        const body = { username: field(event, "username").trim(), password: field(event, "password"), role: field(event, "role") };
+        const body = { username: field(event, "username").trim(), password: field(event, "password"), role: field(event, "role"), ...(newRole === "staff" && field(event, "email").trim() ? { email: field(event, "email").trim() } : {}) };
         action.mutate({ run: () => api.post("/api/users", body), done: `Added ${body.username}` });
       }}>
         <label className="field"><span className="field-label">Username</span><input name="username" autoComplete="off" minLength={2} maxLength={80} required autoFocus /></label>
         <label className="field"><span className="field-label">Initial password</span><input name="password" type="text" autoComplete="off" minLength={10} maxLength={200} required /></label>
-        <label className="field"><span className="field-label">Role</span><select name="role" defaultValue="staff"><option value="staff">Staff</option>{me.isOwner && <option value="admin">Admin</option>}</select></label>
+        <label className="field"><span className="field-label">Role</span><select name="role" value={newRole} onChange={(event) => setNewRole(event.target.value)}><option value="staff">Staff</option>{me.isOwner && <option value="admin">Admin</option>}</select></label>
+        {newRole === "staff" && <label className="field"><span className="field-label">Email (optional)</span><input name="email" type="email" autoComplete="off" maxLength={254} placeholder="Only needed for remote desktop and SSH" /></label>}
         <p className="field-note">Staff can read Files, write in a folder of their own, and propose changes to scripts, which you approve. They reach no tunnel until you choose some for them here.{me.isOwner ? " An admin can do everything except add or remove admins." : " Only the owner can add an admin."} Pass the password on yourself; they are asked to change it. At least 10 characters.</p>
         <div className="form-actions">{cancel}<button className="button button-primary" type="submit" disabled={action.isPending}>{action.isPending ? "Adding..." : "Add user"}</button></div>
       </form>
@@ -96,6 +112,19 @@ export function UsersPage() {
     {dialog?.kind === "access" && target && <AccessDialog user={target} saving={action.isPending} onClose={close} onSave={(access) => action.mutate({ run: () => api.put(`/api/users/${target.id}/access`, access), done: `Updated tunnels of ${target.username}` })} />}
 
     {dialog?.kind === "permissions" && target && <PermissionsDialog user={target} saving={action.isPending} onClose={close} onSave={(permissions) => action.mutate({ run: () => api.put(`/api/users/${target.id}/permissions`, permissions), done: `Updated permissions of ${target.username}` })} />}
+
+    <Modal open={dialog?.kind === "email"} title={`Email · ${target?.username ?? ""}`} onClose={close}>
+      <form className="form-stack" onSubmit={(event) => {
+        event.preventDefault();
+        const email = field(event, "email").trim() || null;
+        action.mutate({ run: () => api.put(`/api/users/${target!.id}/email`, { email }), done: email ? `Updated email of ${target!.username}` : `Removed email of ${target!.username}` });
+      }}>
+        <label className="field"><span className="field-label">Email</span><input name="email" type="email" autoComplete="off" maxLength={254} defaultValue={target?.email ?? ""} autoFocus /></label>
+        <p className="field-note">The address they sign in to Cloudflare Access with. It opens browser remote desktop and SSH on the tunnels they have at Full access, and stops doing so when they lose it. Leave it empty if they need neither.</p>
+        {target && <OperatorWarning user={target} />}
+        <div className="form-actions">{cancel}<button className="button button-primary" type="submit" disabled={action.isPending}>{action.isPending ? "Saving..." : "Save email"}</button></div>
+      </form>
+    </Modal>
 
     <Modal open={dialog?.kind === "password"} title={`Reset password · ${target?.username ?? ""}`} onClose={close}>
       <form className="form-stack" onSubmit={(event) => {
@@ -120,7 +149,7 @@ export function UsersPage() {
       <div className="form-stack">
         <p className="field-note">{target?.role === "admin"
           ? `${target.username} can read Files and write in a folder of their own, and reaches no tunnel until you choose some for them.`
-          : `${target?.username} will be able to do everything except add or remove admins. Their list of tunnels and their staff permissions are cleared.`}</p>
+          : `${target?.username} will be able to do everything except add or remove admins. Their list of tunnels, their staff permissions, and their email are cleared.`}</p>
         <div className="form-actions">{cancel}<button className="button button-primary" type="button" disabled={action.isPending} onClick={() => {
           const role = target!.role === "admin" ? "staff" : "admin";
           action.mutate({ run: () => api.patch(`/api/users/${target!.id}/role`, { role }), done: `${target!.username} is now ${role}` });
@@ -147,6 +176,11 @@ export function UsersPage() {
       </div>
     </Modal>
   </div>;
+}
+
+function OperatorWarning({ user }: { user: ManagedUser }) {
+  if (!user.operatorOf.length) return null;
+  return <p className="field-note access-self-warning">{user.email} is also a support email of {user.operatorOf.join(", ")}, which opens remote desktop and SSH on every tunnel there, whatever is set here. Remove it under Accounts to limit them to their tunnels.</p>;
 }
 
 function PermissionsDialog({ user, saving, onClose, onSave }: { user: ManagedUser; saving: boolean; onClose: () => void; onSave: (permissions: StaffPermissions) => void }) {
@@ -205,7 +239,8 @@ function AccessDialog({ user, saving, onClose, onSave }: { user: ManagedUser; sa
   return <Modal open title={`Tunnels · ${user.username}`} width="wide" onClose={onClose}>
     <div className="form-stack">
       <ul className="field-note access-levels">{LEVELS.map(({ value, label, help }) => <li key={value}><strong>{label}</strong>: {help}</li>)}</ul>
-      <p className="field-note">Scripts run and files move as <code>SYSTEM</code> or root, so Full is control of the machine. Remote desktop and SSH are also open, by their address, to every operator email of the Cloudflare account, whatever is set here.</p>
+      <p className="field-note">Scripts run and files move as <code>SYSTEM</code> or root, so Full is control of the machine. {user.email ? <>Remote desktop and SSH open for <code>{user.email}</code> on the tunnels they have at Full.</> : "Remote desktop and SSH also need their email, which is not set."} When you take Full away, a session that is already open can last up to 8 hours if Cloudflare does not let cfman end it.</p>
+      <OperatorWarning user={user} />
       <div className="access-picker-head">
         <label className="search-box"><Search size={15} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Filter tunnels" /></label>
         <span>{Object.keys(levels).length} selected</span>

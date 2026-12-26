@@ -3,6 +3,7 @@ import { config } from "./config.js";
 import { runMigrations, seedRootUser } from "./lib/database.js";
 import { reconcileAutomationSchedules, startAutomationScheduler } from "./lib/automation/scheduler.js";
 import { reconcileInterruptedPrompts } from "./lib/notification-prompts.js";
+import { scheduleRemoteAccessSync } from "./lib/remote-access.js";
 import { runStartupReconciliation, scheduleExpiredEnrollmentSweep, scheduleUpgradeSweep } from "./lib/reconciliation.js";
 import { disableCloudflareManPublicHostnameWaf } from "./lib/route-waf.js";
 
@@ -15,6 +16,7 @@ if (publicHostnameWaf.failures.length) {
 }
 scheduleExpiredEnrollmentSweep();
 scheduleUpgradeSweep();
+scheduleRemoteAccessSync();
 await reconcileAutomationSchedules();
 // A question whose script died with the process can never be answered.
 await reconcileInterruptedPrompts();

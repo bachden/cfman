@@ -6,6 +6,7 @@ import { writeAudit } from "../lib/audit.js";
 import { requireAdminSession } from "../lib/auth.js";
 import { pool, withTransaction } from "../lib/database.js";
 import { ACCESS_LEVELS, replaceTunnelAccess } from "../lib/staff-access.js";
+import { pendingRemoteAccess, remoteAccessChanged } from "../lib/remote-access.js";
 import { ownFolder, saveStaffPermissions } from "../lib/staff-permissions.js";
 import { normalizeStoragePath } from "../lib/storage/paths.js";
 import { removeTwoFactor } from "../lib/two-factor.js";
@@ -15,7 +16,9 @@ const username = z.string().trim().min(2).max(80)
   .regex(/^[A-Za-z0-9][A-Za-z0-9._@-]*$/, "Use letters, numbers, dots, hyphens, underscores, or @");
 const newPassword = z.string().min(10).max(200);
 const assignableRole = z.enum(["admin", "staff"]);
-const createSchema = z.object({ username, password: newPassword, role: assignableRole });
+const email = z.string().trim().toLowerCase().email().max(254);
+const createSchema = z.object({ username, password: newPassword, role: assignableRole, email: email.optional() })
+  .refine((body) => !body.email || body.role === "staff", "An email is only used for staff");
 const accessSchema = z.object({
   tunnels: z.array(z.object({ tunnelId: z.string().uuid().toLowerCase(), level: z.enum(ACCESS_LEVELS) })).max(5_000)
     .refine((grants) => new Set(grants.map((grant) => grant.tunnelId)).size === grants.length, "A tunnel can only be listed once")
@@ -29,7 +32,6 @@ const permissionsSchema = z.object({
     return paths.includes("") ? [""] : paths;
   })
 });
-const NO_PERMISSIONS = { maintain: false, viewAutomation: false, folders: [] };
 const userParams = z.object({ id: z.string().uuid() });
 
 class UserError extends Error {
@@ -63,20 +65,35 @@ async function lockStaff(client: PoolClient, actor: AuthUser, targetId: string):
   return target;
 }
 
+// Tunnels, permissions and email are there for staff only, and do not outlive
+// the role.
+async function clearStaffGrants(client: PoolClient, userId: string, actorId: string): Promise<void> {
+  await replaceTunnelAccess(client, userId, [], actorId);
+  await saveStaffPermissions(client, userId, { maintain: false, viewAutomation: false, folders: [] });
+  await client.query("UPDATE users SET email = null WHERE id = $1", [userId]);
+}
+
+async function assertEmailFree(client: PoolClient, address: string, userId: string | null): Promise<void> {
+  const taken = (await client.query("SELECT username FROM users WHERE lower(email) = $1 AND id IS DISTINCT FROM $2", [address, userId])).rows[0];
+  if (taken) throw new UserError(409, `${address} already belongs to ${taken.username}`);
+}
+
 export async function userRoutes(app: FastifyInstance): Promise<void> {
   const guard = { preHandler: requireAdminSession };
 
   app.get("/api/users", guard, async () => {
     const result = await pool.query(
-      `SELECT u.id, u.username, u.role, u.must_change_password AS "mustChangePassword", u.created_at AS "createdAt",
+      `SELECT u.id, u.username, u.role, u.email, u.must_change_password AS "mustChangePassword", u.created_at AS "createdAt",
               EXISTS (SELECT 1 FROM user_two_factor f WHERE f.user_id = u.id AND f.enabled_at IS NOT NULL) AS "twoFactorEnabled",
               (SELECT max(l.created_at) FROM audit_logs l WHERE l.actor_user_id = u.id AND l.action = 'auth.login') AS "lastLoginAt",
               COALESCE((SELECT jsonb_agg(jsonb_build_object('tunnelId', a.tunnel_id, 'level', a.level)) FROM staff_tunnel_access a WHERE a.user_id = u.id), '[]'::jsonb) AS "tunnels",
-              jsonb_build_object('maintain', u.may_maintain, 'viewAutomation', u.may_view_automation, 'folders', u.file_folders) AS permissions
+              jsonb_build_object('maintain', u.may_maintain, 'viewAutomation', u.may_view_automation, 'folders', u.file_folders) AS permissions,
+              COALESCE((SELECT jsonb_agg(c.name ORDER BY c.name) FROM cloudflare_accounts c
+                         WHERE EXISTS (SELECT 1 FROM unnest(c.rdp_allowed_emails) allowed WHERE lower(allowed) = lower(u.email))), '[]'::jsonb) AS "operatorOf"
          FROM users u
         ORDER BY array_position(ARRAY['owner', 'admin', 'staff'], u.role), lower(u.username)`
     );
-    return { users: result.rows.map((user) => ({ ...user, ownFolder: ownFolder(user.username) })) };
+    return { users: result.rows.map((user) => ({ ...user, ownFolder: ownFolder(user.username) })), pendingRemoteAccess: await pendingRemoteAccess() };
   });
 
   app.post("/api/users", guard, async (request, reply) => {
@@ -85,10 +102,11 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
     if (body.role === "admin" && actor.role !== "owner") throw new UserError(403, "Only the owner can add an administrator");
     const passwordHash = await bcrypt.hash(body.password, 12);
     const id = await withTransaction(async (client) => {
+      if (body.email) await assertEmailFree(client, body.email, null);
       const created = await client.query(
-        `INSERT INTO users(username, password_hash, must_change_password, role) VALUES ($1, $2, true, $3)
+        `INSERT INTO users(username, password_hash, must_change_password, role, email) VALUES ($1, $2, true, $3, $4)
          ON CONFLICT DO NOTHING RETURNING id`,
-        [body.username, passwordHash, body.role]
+        [body.username, passwordHash, body.role, body.email ?? null]
       );
       if (!created.rowCount) throw new UserError(409, `The username ${body.username} is already taken`);
       await writeAudit({ actorUserId: actor.id, action: "user.created", entityType: "user", entityId: created.rows[0].id, details: { username: body.username, role: body.role }, ipAddress: request.ip }, client);
@@ -106,11 +124,10 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       const target = await lockManagedUser(client, actor, id);
       if (target.role === role) return;
       await client.query("UPDATE users SET role = $1, updated_at = now() WHERE id = $2", [role, id]);
-      // What was given to them as staff does not outlive the role.
-      await replaceTunnelAccess(client, id, [], actor.id);
-      await saveStaffPermissions(client, id, NO_PERMISSIONS);
+      await clearStaffGrants(client, id, actor.id);
       await writeAudit({ actorUserId: actor.id, action: "user.role_changed", entityType: "user", entityId: id, details: { username: target.username, from: target.role, to: role }, ipAddress: request.ip }, client);
     });
+    remoteAccessChanged();
     return { success: true };
   });
 
@@ -148,6 +165,7 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       await client.query("DELETE FROM users WHERE id = $1", [id]);
       await writeAudit({ actorUserId: request.authUser!.id, action: "user.deleted", entityType: "user", entityId: id, details: { username: target.username, role: target.role }, ipAddress: request.ip }, client);
     });
+    remoteAccessChanged();
     return { success: true };
   });
 
@@ -168,10 +186,10 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       // In this order: the database allows one owner at any moment.
       await client.query("UPDATE users SET role = 'admin', updated_at = now() WHERE id = $1", [actor.id]);
       await client.query("UPDATE users SET role = 'owner', updated_at = now() WHERE id = $1", [target.id]);
-      await replaceTunnelAccess(client, target.id, [], actor.id);
-      await saveStaffPermissions(client, target.id, NO_PERMISSIONS);
+      await clearStaffGrants(client, target.id, actor.id);
       await writeAudit({ actorUserId: actor.id, action: "user.ownership_transferred", entityType: "user", entityId: target.id, details: { from: actor.username, to: target.username, previousRole: target.role }, ipAddress: request.ip }, client);
     });
+    remoteAccessChanged();
     return { success: true };
   });
 
@@ -186,6 +204,19 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
     return { success: true };
   });
 
+  app.put("/api/users/:id/email", guard, async (request) => {
+    const { id } = userParams.parse(request.params);
+    const body = z.object({ email: email.nullable() }).parse(request.body);
+    await withTransaction(async (client) => {
+      const target = await lockStaff(client, request.authUser!, id);
+      if (body.email) await assertEmailFree(client, body.email, id);
+      await client.query("UPDATE users SET email = $1, updated_at = now() WHERE id = $2", [body.email, id]);
+      await writeAudit({ actorUserId: request.authUser!.id, action: "user.email_updated", entityType: "user", entityId: id, details: { username: target.username, email: body.email }, ipAddress: request.ip }, client);
+    });
+    remoteAccessChanged();
+    return { success: true };
+  });
+
   app.put("/api/users/:id/access", guard, async (request) => {
     const { id } = userParams.parse(request.params);
     const body = accessSchema.parse(request.body);
@@ -194,6 +225,7 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       await replaceTunnelAccess(client, id, body.tunnels, request.authUser!.id);
       await writeAudit({ actorUserId: request.authUser!.id, action: "user.access_updated", entityType: "user", entityId: id, details: { username: target.username, tunnels: body.tunnels }, ipAddress: request.ip }, client);
     });
+    remoteAccessChanged();
     return { success: true };
   });
 }

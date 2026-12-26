@@ -1,3 +1,4 @@
+import { removeStaffRdp, type StaffRdpResources } from "./remote-access.js";
 import { writeAudit } from "./audit.js";
 import type { PoolClient } from "pg";
 import { CloudflareClient, type CloudflareIngressRule } from "./cloudflare.js";
@@ -47,7 +48,7 @@ type DeprovisionRoute = {
   wafRuleId: string | null;
 };
 
-type DeprovisionTunnel = TunnelConnectivity & {
+type DeprovisionTunnel = StaffRdpResources & TunnelConnectivity & {
   rdpRouteId: string | null;
   rdpTargetId: string | null;
   rdpVnetId: string | null;
@@ -270,7 +271,8 @@ export async function deprovisionTunnel(
     `SELECT s.id, s.tenant_code, s.tunnel_code, s.cf_tunnel_id, s.zone_id,
             a.id AS account_row_id, a.provider_mode, a.cf_account_id, a.api_token_encrypted,
             z.cf_zone_id,
-            s.rdp_route_id AS "rdpRouteId", s.rdp_target_id AS "rdpTargetId", s.rdp_vnet_id AS "rdpVnetId"
+            s.rdp_route_id AS "rdpRouteId", s.rdp_target_id AS "rdpTargetId", s.rdp_vnet_id AS "rdpVnetId",
+            s.rdp_staff_app_id, s.rdp_staff_policy_id, s.rdp_staff_dns_record_id
        FROM tunnels s
        JOIN cloudflare_accounts a ON a.id = s.account_id
        JOIN zones z ON z.id = s.zone_id
@@ -344,6 +346,7 @@ export async function deprovisionTunnel(
     }
     await attempt(`DNS ${publication.dnsRecordId}`, () => client.deleteDnsRecord(zoneId, publication.dnsRecordId!));
   }
+  await attempt("Staff remote desktop access", () => removeStaffRdp(client, tunnel.cf_zone_id, tunnel));
   if (tunnel.cf_tunnel_id) {
     await attempt(`Private network routes ${tunnel.cf_tunnel_id}`, () => client.deleteAllTunnelRoutes(tunnel.cf_tunnel_id!));
   } else if (tunnel.rdpRouteId) {
@@ -382,6 +385,8 @@ export async function deprovisionTunnel(
               cf_tunnel_status = 'not_created', rdp_status = 'pending',
               rdp_target_ip = null, rdp_target_hostname = null,
               rdp_vnet_id = null, rdp_route_id = null, rdp_target_id = null,
+              rdp_staff_app_id = null, rdp_staff_policy_id = null, rdp_staff_dns_record_id = null,
+              rdp_staff_hostname = null, rdp_staff_emails = '{}',
               rdp_url = null, rdp_last_error = null, last_error = null, waf_warning = null, updated_at = now()
         WHERE id = $1`,
       [tunnelId]

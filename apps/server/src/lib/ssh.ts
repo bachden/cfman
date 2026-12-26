@@ -12,7 +12,7 @@ import { decryptSecret } from "./security.js";
 // automatically produced routes the account didn't ask for and couldn't
 // choose the hostname of. Browser SSH provisioning below only attaches to
 // whichever ssh:// route already exists.
-async function findSshRouteHostname(tunnelId: string): Promise<string | undefined> {
+export async function findSshRouteHostname(tunnelId: string): Promise<string | undefined> {
   const result = await pool.query(
     `SELECT p.hostname
        FROM tunnel_publications p
@@ -98,7 +98,7 @@ export async function provisionBrowserSsh(tunnelId: string): Promise<SshProvisio
     await db.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [lockKey]);
     const result = await db.query(
       `SELECT s.id, s.tenant_code, s.tunnel_code, s.cf_tunnel_id,
-              s.ssh_access_app_id,
+              s.ssh_access_app_id, s.ssh_staff_policy_id,
               a.id AS account_row_id, a.provider_mode, a.cf_account_id, a.api_token_encrypted,
               a.rdp_allowed_emails, a.ssh_access_policy_id,
               z.id AS zone_row_id, z.name AS zone_name, z.cf_zone_id
@@ -159,10 +159,14 @@ export async function provisionBrowserSsh(tunnelId: string): Promise<SshProvisio
       existingId: tunnel.ssh_access_app_id,
       name: `cfman SSH ${tunnel.tenant_code}-${tunnel.tunnel_code}`,
       domain: sshHostname,
-      policyId: policy.id
+      policyIds: [policy.id, ...(tunnel.ssh_staff_policy_id ? [tunnel.ssh_staff_policy_id as string] : [])]
     });
     await db.query(
-      "UPDATE tunnels SET ssh_access_app_id = $1, updated_at = now() WHERE id = $2",
+      // The staff policy names the username to sign in as, which may be new:
+      // null has it written again.
+      `UPDATE tunnels SET ssh_access_app_id = $1, updated_at = now(),
+              ssh_staff_emails = CASE WHEN ssh_staff_policy_id IS NULL THEN ssh_staff_emails END
+        WHERE id = $2`,
       [application.id, tunnelId]
     );
 

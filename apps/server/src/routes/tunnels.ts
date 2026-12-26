@@ -1,3 +1,4 @@
+import { removeStaffRdp, type StaffRdpResources } from "../lib/remote-access.js";
 import { isIP } from "node:net";
 import type { FastifyInstance } from "fastify";
 import type { PoolClient } from "pg";
@@ -205,6 +206,9 @@ type TunnelDeleteContext = {
   rdpRouteId: string | null;
   rdpTargetId: string | null;
   rdpVnetId: string | null;
+  staffRdp: StaffRdpResources;
+  sshAccessAppId: string | null;
+  sshStaffPolicyId: string | null;
   providerMode: "live" | "mock";
   accountRowId: string;
   cfAccountId: string | null;
@@ -263,6 +267,8 @@ async function loadTunnelDeleteContext(executor: TunnelDeleteExecutor, tunnelId:
     `SELECT s.id, s.display_name AS "displayName", s.tunnel_code AS "tunnelCode",
             s.cf_tunnel_id AS "cfTunnelId", s.cf_tunnel_status AS "cfTunnelStatus",
             s.rdp_route_id AS "rdpRouteId", s.rdp_target_id AS "rdpTargetId", s.rdp_vnet_id AS "rdpVnetId",
+            jsonb_build_object('rdp_staff_app_id', s.rdp_staff_app_id, 'rdp_staff_policy_id', s.rdp_staff_policy_id, 'rdp_staff_dns_record_id', s.rdp_staff_dns_record_id) AS "staffRdp",
+            s.ssh_access_app_id AS "sshAccessAppId", s.ssh_staff_policy_id AS "sshStaffPolicyId",
             s.zone_id AS "zoneId",
             a.id AS "accountRowId", a.provider_mode AS "providerMode", a.cf_account_id AS "cfAccountId",
             a.api_token_encrypted AS "apiTokenEncrypted", z.cf_zone_id AS "cfZoneId", z.name AS "zoneName",
@@ -451,6 +457,9 @@ async function cleanupTunnelResources(
       deletedDnsRecords.add(publication.dnsRecordId);
     }
   }
+  await step("staff remote desktop access", () => removeStaffRdp(client, context.cfZoneId, context.staffRdp));
+  if (context.sshAccessAppId) await step("SSH Access application", () => client.deleteAccessApplication(context.sshAccessAppId!));
+  if (context.sshStaffPolicyId) await step("staff SSH policy", () => client.deleteAccessPolicy(context.sshStaffPolicyId!));
   if (context.cfTunnelId) {
     await step("private network routes", () => client.deleteAllTunnelRoutes(context.cfTunnelId!));
   } else if (context.rdpRouteId) {
@@ -771,7 +780,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
              s.cf_tunnel_status AS "cfTunnelStatus", ${onboardingStatusExpression} AS "onboardingStatus",
              latest_enrollment.status AS "latestEnrollmentStatus",
              s.rdp_status AS "rdpStatus", s.rdp_target_ip::text AS "rdpTargetIp",
-             s.rdp_url AS "rdpUrl", s.rdp_last_error AS "rdpLastError",
+             s.rdp_url AS "rdpUrl", s.rdp_staff_hostname AS "rdpStaffHostname", s.rdp_last_error AS "rdpLastError",
              s.ssh_status AS "sshStatus", s.ssh_target_ip::text AS "sshTargetIp", s.ssh_port AS "sshPort",
              s.ssh_username AS "sshUsername", s.ssh_url AS "sshUrl", s.ssh_last_error AS "sshLastError",
              s.last_connected_at AS "lastConnectedAt", s.last_verified_at AS "lastVerifiedAt", s.last_error AS "lastError",
@@ -793,7 +802,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
     `, pageValues);
     const levels = await tunnelAccessLevels(request.authUser!, result.rows.map((row) => row.id));
     return {
-      tunnels: result.rows.map((row) => limitTunnel(withComponents(row), levels.get(row.id) ?? "view", isStaff(request.authUser!))),
+      tunnels: result.rows.map((row) => limitTunnel(withComponents(row), levels.get(row.id) ?? "view", request.authUser!)),
       pagination: {
         page: query.page,
         pageSize: query.pageSize,
@@ -811,7 +820,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
              s.cf_tunnel_status AS "cfTunnelStatus", ${onboardingStatusExpression} AS "onboardingStatus",
              latest_enrollment.status AS "latestEnrollmentStatus",
              s.rdp_status AS "rdpStatus", s.rdp_target_ip::text AS "rdpTargetIp",
-             s.rdp_url AS "rdpUrl", s.rdp_last_error AS "rdpLastError",
+             s.rdp_url AS "rdpUrl", s.rdp_staff_hostname AS "rdpStaffHostname", s.rdp_last_error AS "rdpLastError",
              s.ssh_status AS "sshStatus", s.ssh_target_ip::text AS "sshTargetIp", s.ssh_port AS "sshPort",
              s.ssh_username AS "sshUsername", s.ssh_url AS "sshUrl", s.ssh_last_error AS "sshLastError",
              s.last_connected_at AS "lastConnectedAt", s.last_verified_at AS "lastVerifiedAt", s.last_error AS "lastError",
@@ -832,7 +841,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
        WHERE s.id = $1
     `, [id]);
     if (!result.rowCount) return reply.code(404).send({ error: "Tunnel not found" });
-    return { tunnel: limitTunnel(withComponents(result.rows[0]), await tunnelAccessLevel(request.authUser!, id) ?? "view", isStaff(request.authUser!)) };
+    return { tunnel: limitTunnel(withComponents(result.rows[0]), await tunnelAccessLevel(request.authUser!, id) ?? "view", request.authUser!) };
   });
 
   app.get("/api/tunnels/:id/enrollments", { preHandler: requireAdmin }, async (request, reply) => {
@@ -1808,7 +1817,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
              s.origin_url AS "originUrl", s.hostname, s.cf_tunnel_id AS "cfTunnelId", s.cf_tunnel_name AS "cfTunnelName",
              s.cf_tunnel_status AS "cfTunnelStatus", s.onboarding_status AS "onboardingStatus",
              s.rdp_status AS "rdpStatus", s.rdp_target_ip::text AS "rdpTargetIp",
-             s.rdp_url AS "rdpUrl", s.rdp_last_error AS "rdpLastError",
+             s.rdp_url AS "rdpUrl", s.rdp_staff_hostname AS "rdpStaffHostname", s.rdp_last_error AS "rdpLastError",
              s.ssh_status AS "sshStatus", s.ssh_target_ip::text AS "sshTargetIp", s.ssh_port AS "sshPort",
              s.ssh_username AS "sshUsername", s.ssh_url AS "sshUrl", s.ssh_last_error AS "sshLastError",
              s.last_connected_at AS "lastConnectedAt", s.last_verified_at AS "lastVerifiedAt", s.last_error AS "lastError",

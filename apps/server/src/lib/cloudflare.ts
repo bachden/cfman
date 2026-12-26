@@ -444,6 +444,25 @@ export class CloudflareClient {
     await this.deleteResource(`/accounts/${this.accountId}/teamnet/virtual_networks/${networkId}`);
   }
 
+  async deleteAccessPolicy(policyId: string): Promise<void> {
+    await this.deleteResource(`/accounts/${this.accountId}/access/policies/${policyId}`);
+  }
+
+  /**
+   * Ends the sessions people already have on an application. Changing a policy
+   * leaves them open until they expire. False when Cloudflare refuses, as it
+   * does for a token without "Access: Apps and Policies Revoke".
+   */
+  async revokeAccessSessions(applicationId: string): Promise<boolean> {
+    if (this.mode === "mock") return true;
+    try {
+      await this.requestPage<unknown>(`/accounts/${this.accountId}/access/apps/${applicationId}/revoke_tokens`, { method: "POST" });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async deleteAccessApplication(applicationId: string): Promise<void> {
     await this.deleteResource(`/accounts/${this.accountId}/access/apps/${applicationId}`);
   }
@@ -580,9 +599,25 @@ export class CloudflareClient {
     });
   }
 
-  async ensureRdpAccessPolicy(existingId: string | null, allowedEmails: string[]): Promise<CloudflareAccessPolicy> {
-    if (this.mode === "mock") return { id: existingId ?? randomUUID(), name: "cfman RDP operators" };
-    const name = "cfman RDP operators";
+  // A remembered id may have been deleted in the dashboard since; the name then
+  // finds or recreates the policy.
+  private async saveAccessPolicy(existingId: string | null, body: { name: string }): Promise<CloudflareAccessPolicy> {
+    const path = `/accounts/${this.accountId}/access/policies`;
+    const update = (id: string) => this.request<CloudflareAccessPolicy>(`${path}/${id}`, { method: "PUT", body: JSON.stringify(body) });
+    if (existingId) {
+      try {
+        return await update(existingId);
+      } catch (error) {
+        if ((error as Error & { status?: number }).status !== 404) throw error;
+      }
+    }
+    const policies = await this.listPages<CloudflareAccessPolicy>(path, new URLSearchParams({ per_page: "100" }));
+    const named = policies.find((policy) => policy.name === body.name);
+    return named ? update(named.id) : this.request<CloudflareAccessPolicy>(path, { method: "POST", body: JSON.stringify(body) });
+  }
+
+  async ensureRdpAccessPolicy(existingId: string | null, allowedEmails: string[], name = "cfman RDP operators"): Promise<CloudflareAccessPolicy> {
+    if (this.mode === "mock") return { id: existingId ?? randomUUID(), name };
     const body = {
       name,
       decision: "allow",
@@ -595,24 +630,7 @@ export class CloudflareClient {
         }
       }
     };
-    let policyId = existingId;
-    if (!policyId) {
-      const policies = await this.listPages<CloudflareAccessPolicy>(
-        `/accounts/${this.accountId}/access/policies`,
-        new URLSearchParams({ per_page: "100" })
-      );
-      policyId = policies.find((policy) => policy.name === name)?.id ?? null;
-    }
-    if (policyId) {
-      return this.request<CloudflareAccessPolicy>(`/accounts/${this.accountId}/access/policies/${policyId}`, {
-        method: "PUT",
-        body: JSON.stringify(body)
-      });
-    }
-    return this.request<CloudflareAccessPolicy>(`/accounts/${this.accountId}/access/policies`, {
-      method: "POST",
-      body: JSON.stringify(body)
-    });
+    return this.saveAccessPolicy(existingId, body);
   }
 
   async ensureBrowserRdpApplication(input: {
@@ -659,9 +677,8 @@ export class CloudflareClient {
     });
   }
 
-  async ensureSshAccessPolicy(existingId: string | null, allowedEmails: string[], usernames: string[]): Promise<CloudflareAccessPolicy> {
-    if (this.mode === "mock") return { id: existingId ?? randomUUID(), name: "cfman SSH operators" };
-    const name = "cfman SSH operators";
+  async ensureSshAccessPolicy(existingId: string | null, allowedEmails: string[], usernames: string[], name = "cfman SSH operators"): Promise<CloudflareAccessPolicy> {
+    if (this.mode === "mock") return { id: existingId ?? randomUUID(), name };
     const body = {
       name,
       decision: "allow",
@@ -674,31 +691,14 @@ export class CloudflareClient {
         }
       }
     };
-    let policyId = existingId;
-    if (!policyId) {
-      const policies = await this.listPages<CloudflareAccessPolicy>(
-        `/accounts/${this.accountId}/access/policies`,
-        new URLSearchParams({ per_page: "100" })
-      );
-      policyId = policies.find((policy) => policy.name === name)?.id ?? null;
-    }
-    if (policyId) {
-      return this.request<CloudflareAccessPolicy>(`/accounts/${this.accountId}/access/policies/${policyId}`, {
-        method: "PUT",
-        body: JSON.stringify(body)
-      });
-    }
-    return this.request<CloudflareAccessPolicy>(`/accounts/${this.accountId}/access/policies`, {
-      method: "POST",
-      body: JSON.stringify(body)
-    });
+    return this.saveAccessPolicy(existingId, body);
   }
 
   async ensureBrowserSshApplication(input: {
     existingId: string | null;
     name: string;
     domain: string;
-    policyId: string;
+    policyIds: string[];
   }): Promise<CloudflareAccessApplication> {
     if (this.mode === "mock") {
       return { id: input.existingId ?? randomUUID(), name: input.name, domain: input.domain, type: "ssh" };
@@ -717,7 +717,7 @@ export class CloudflareClient {
       type: "ssh",
       domain: input.domain,
       destinations: [{ type: "public", uri: input.domain }],
-      policies: [{ id: input.policyId, precedence: 1 }],
+      policies: input.policyIds.map((id, index) => ({ id, precedence: index + 1 })),
       session_duration: "8h",
       app_launcher_visible: true
     };

@@ -66,11 +66,11 @@ export async function authenticateMcpToken(token: string): Promise<{
   id: string;
   username: string;
   role: UserRole;
-  mustChangePassword: boolean;
+  mustChangePassword: boolean; email: string | null;
   mcpTokenId: string;
 } | null> {
   const result = await pool.query(
-    `SELECT u.id, u.username, u.role, u.must_change_password AS "mustChangePassword", t.id AS "mcpTokenId"
+    `SELECT u.id, u.username, u.role, u.email, u.must_change_password AS "mustChangePassword", t.id AS "mcpTokenId"
        FROM mcp_tokens t
        JOIN users u ON u.id = t.user_id
        JOIN mcp_access m ON m.singleton = true AND m.enabled = true

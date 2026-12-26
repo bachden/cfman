@@ -75,6 +75,7 @@ Managed Windows host             Head Office browser RDP
   - Cloudflare One Networks: Write
   - Zero Trust: Write
   - Access: Apps and Policies: Write
+  - Access: Apps and Policies Revoke (optional; ends open RDP and SSH sessions when staff lose access)
   - DNS: Write
   - Zone: Read
   - Zone WAF: Write
@@ -170,7 +171,12 @@ Each tunnel is given at one of three levels, and each level includes the ones be
 
 No level lets staff add, delete, enroll, or reconfigure tunnels. Do not give Full on the machine cfman runs on: it is control of cfman.
 
-The levels do not reach Cloudflare Access, which guards browser RDP and SSH: below Full cfman hides their address, but anyone among the account's operator emails who knows it can still open it. Someone at Full needs their email in that list.
+Browser RDP and SSH are guarded by Cloudflare Access, which knows people by email. Set the email of a staff member under **Users**, and cfman lets them in to the tunnels they have at Full access, and to no other:
+
+- For RDP the tunnel gets a second address, `rdp-<id>.<zone>`, with an Access application and policy of its own. For SSH a second policy is added to the tunnel's application. Both are removed when no staff member needs them.
+- Changing a level, an email, or a role, and deleting a user, updates Cloudflare within seconds. If Cloudflare refuses, **Users** says on which tunnels, and cfman tries again every five minutes.
+- Access also ends the sessions that are already open if the API token has **Access: Apps and Policies Revoke**. Without it they last until they expire, up to 8 hours; the audit log says which it was. Ending them signs everyone else out of that tunnel's RDP or SSH address too; they can sign in again.
+- The operator emails of an account keep opening every tunnel in it. Do not list staff there whom you want to limit to their tunnels.
 
 The script library is shared by every user: everyone reads and runs what is in it, but what staff put there waits for an administrator.
 

@@ -40,7 +40,7 @@ export async function requireSessionAuth(request: FastifyRequest, reply: Fastify
     return;
   }
   const result = await pool.query(
-    `SELECT u.id, u.username, u.role, u.must_change_password, s.id AS session_id
+    `SELECT u.id, u.username, u.role, u.email, u.must_change_password, s.id AS session_id
        FROM sessions s
        JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = $1 AND s.expires_at > now()`,
@@ -57,6 +57,7 @@ export async function requireSessionAuth(request: FastifyRequest, reply: Fastify
     username: row.username,
     role: row.role,
     mustChangePassword: row.must_change_password,
+    email: row.email,
     sessionId: row.session_id
   };
   void pool.query("UPDATE sessions SET last_seen_at = now() WHERE id = $1", [row.session_id]);
