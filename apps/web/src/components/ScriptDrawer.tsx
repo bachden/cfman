@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Layers3, Play, RefreshCw, Save, Search, Trash2, Workflow } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Layers3, Play, RefreshCw, RotateCcw, Save, Search, Archive, Workflow } from "lucide-react";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api } from "../api";
-import { emptyExecutionStats, type AppSettings, type ArgumentBindings, type BulkScriptRun, type ExecutionStats, type ExecutionVariables, type ManagedScript, type ScriptArgument, type ScriptCommandExecution, type Tunnel } from "../types";
+import { emptyExecutionStats, type AppSettings, type ArgumentBindings, type BulkScriptRun, type ExecutionStats, type ExecutionVariables, type ManagedScript, type ReviewStatus, type ScriptArgument, type ScriptCommandExecution, type Tunnel } from "../types";
 import { useCurrentUser } from "./CurrentUser";
 import { useDrawers } from "./DrawerContext";
 import { ArgumentBindingsEditor, missingRequiredArgumentNames, ScriptArgumentsEditor } from "./ExecutionVariablesEditor";
@@ -14,6 +14,7 @@ import { HostPlatformIcon } from "./HostPlatformIcon";
 import { Modal } from "./Modal";
 import { FileHelperReference } from "./FileHelperReference";
 import { ScriptEditor } from "./ScriptEditor";
+import { ScriptReviewNotes } from "./ScriptReview";
 import { SearchableSelect } from "./SearchableSelect";
 import { SideDrawer } from "./SideDrawer";
 import { StatusBadge } from "./StatusBadge";
@@ -32,7 +33,7 @@ type ScriptExecutionHistoryPage = {
 
 export function ScriptDrawer({ scriptId, version, initialBulkRunId, openSeq, onClose, width, onResize }: { scriptId: string | null; version: number | null; initialBulkRunId?: string | null; openSeq: number; onClose: () => void; width: number; onResize: (width: number) => void }) {
   const queryClient = useQueryClient();
-  const { isAdmin } = useCurrentUser();
+  const { id: userId, isAdmin } = useCurrentUser();
   const { openTunnelDrawer, openAutomationRuleDrawer } = useDrawers();
   const [bulkDetailWidth, setBulkDetailWidth] = useState(width);
   const [name, setName] = useState("");
@@ -49,7 +50,7 @@ export function ScriptDrawer({ scriptId, version, initialBulkRunId, openSeq, onC
   const [executionFrom, setExecutionFrom] = useState("");
   const [executionTo, setExecutionTo] = useState("");
   const [expandedExecutionId, setExpandedExecutionId] = useState<string | null>(null);
-  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkName, setBulkName] = useState("");
   const [bulkDescription, setBulkDescription] = useState("");
@@ -88,6 +89,11 @@ export function ScriptDrawer({ scriptId, version, initialBulkRunId, openSeq, onC
   });
   const detail = detailData?.script;
   const selectedVersionData = useMemo(() => detail?.versions.find((entry) => entry.version === selectedVersion) ?? detail?.versions[0], [detail, selectedVersion]);
+  const newestVersion = detail?.versions[0]?.version ?? 0;
+  const archived = Boolean(detail?.archivedAt);
+  // Mirrors the server: staff change a script directly only while it is their
+  // own and nothing in it was approved.
+  const needsApproval = !isAdmin && !(detail?.createdById === userId && detail.latestVersion === null);
   const bulkListPageSize = 5;
   const bulkFilterParams = new URLSearchParams({ page: String(bulkTunnelPage), pageSize: String(bulkListPageSize) });
   if (bulkNameFilter) bulkFilterParams.set("name", bulkNameFilter);
@@ -167,10 +173,6 @@ export function ScriptDrawer({ scriptId, version, initialBulkRunId, openSeq, onC
     if (!detail) return;
     const requestedVersion = Number.isInteger(version) ? detail.versions.find((entry) => entry.version === version) : undefined;
     const initialVersion = requestedVersion ?? detail.versions[0];
-    setName(detail.name);
-    setLanguage(detail.language);
-    setDescription(detail.description);
-    setDefaultTimeoutSeconds(Math.round(detail.defaultTimeoutMs / 1000));
     setSelectedVersion(initialVersion?.version ?? null);
     setContent(initialVersion?.content ?? "");
     setOriginalContent(initialVersion?.content ?? "");
@@ -178,6 +180,17 @@ export function ScriptDrawer({ scriptId, version, initialBulkRunId, openSeq, onC
     setOriginalArguments(initialVersion?.arguments ?? []);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detail?.id]);
+
+  // Also when they change on the server: approving a request changes them, and
+  // saving the form afterwards must not put the old ones back.
+  useEffect(() => {
+    if (!detail) return;
+    setName(detail.name);
+    setLanguage(detail.language);
+    setDescription(detail.description);
+    setDefaultTimeoutSeconds(Math.round(detail.defaultTimeoutMs / 1000));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail?.id, detail?.name, detail?.language, detail?.description, detail?.defaultTimeoutMs]);
 
   useEffect(() => {
     if (selectedVersionData) {
@@ -194,43 +207,50 @@ export function ScriptDrawer({ scriptId, version, initialBulkRunId, openSeq, onC
   const save = useMutation({
     mutationFn: async () => {
       if (!scriptId) throw new Error("No script selected");
-      await api.patch(`/api/scripts/${scriptId}`, { name, language, description, defaultTimeoutMs: defaultTimeoutSeconds * 1000 });
+      const details = await api.patch<{ pendingReview: boolean }>(`/api/scripts/${scriptId}`, { name, language, description, defaultTimeoutMs: defaultTimeoutSeconds * 1000 });
       // A version is immutable, so a changed argument definition creates a new
       // one exactly like changed content does.
       if (content !== originalContent || argumentsChanged) {
-        return api.post<{ id: string; version: number }>(`/api/scripts/${scriptId}/versions`, { content, arguments: argumentsList });
+        const created = await api.post<{ versionId: string; version: number; reviewStatus: ReviewStatus }>(`/api/scripts/${scriptId}/versions`, { content, arguments: argumentsList });
+        return { created, pendingReview: details.pendingReview || created.reviewStatus === "pending" };
       }
-      return null;
+      return { created: null, pendingReview: details.pendingReview };
     },
-    onSuccess: async (created) => {
+    onSuccess: async ({ created, pendingReview }) => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["scripts"] }),
         queryClient.invalidateQueries({ queryKey: ["script-detail", scriptId] })
       ]);
       if (created) {
         setSelectedVersion(created.version);
-        toast.success("Script version saved");
+        toast.success(pendingReview ? `Version ${created.version} sent for approval` : "Script version saved");
       } else {
-        toast.success("Script details saved");
+        toast.success(pendingReview ? "Changes sent for approval" : "Script details saved");
       }
     },
     onError: (error) => toast.error(error instanceof Error ? error.message : "Unable to save script")
   });
-  const deleteScript = useMutation({
-    mutationFn: () => api.delete<{ success: boolean; scriptId: string; scriptName: string; deletedExecutionCount: number }>(`/api/scripts/${scriptId}`),
+  const refreshScript = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: ["scripts"] }),
+    queryClient.invalidateQueries({ queryKey: ["script-detail", scriptId] })
+  ]);
+  const archiveScript = useMutation({
+    mutationFn: () => api.delete<{ scriptName: string; pendingReview: boolean }>(`/api/scripts/${scriptId}`),
     onSuccess: async (result) => {
-      setDeleteOpen(false);
-      queryClient.removeQueries({ queryKey: ["script-detail", result.scriptId] });
-      queryClient.removeQueries({ queryKey: ["script-execution-history", result.scriptId] });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["scripts"] }),
-        queryClient.invalidateQueries({ queryKey: ["command-executions"] }),
-        queryClient.invalidateQueries({ queryKey: ["tunnel-detail"] })
-      ]);
-      toast.success(`${result.scriptName} deleted with ${result.deletedExecutionCount} execution record${result.deletedExecutionCount === 1 ? "" : "s"}`);
-      onClose();
+      setArchiveOpen(false);
+      await refreshScript();
+      toast.success(result.pendingReview ? `Asked an administrator to archive ${result.scriptName}` : `${result.scriptName} archived`);
+      if (!result.pendingReview) onClose();
     },
-    onError: (error) => toast.error(error instanceof Error ? error.message : "Unable to delete script")
+    onError: (error) => toast.error(error instanceof Error ? error.message : "Unable to archive script")
+  });
+  const restoreScript = useMutation({
+    mutationFn: () => api.post(`/api/scripts/${scriptId}/restore`),
+    onSuccess: async () => {
+      await refreshScript();
+      toast.success("Script restored");
+    },
+    onError: (error) => toast.error(error instanceof Error ? error.message : "Unable to restore script")
   });
   const refreshExecutions = useMutation({
     mutationFn: () => queryClient.refetchQueries({ queryKey: ["script-execution-history", scriptId, selectedVersion], type: "active" }),
@@ -358,16 +378,17 @@ export function ScriptDrawer({ scriptId, version, initialBulkRunId, openSeq, onC
           <div className="script-version-timeline">{detail.versions.map((entry) => <button key={entry.id} type="button" title={`Version ${entry.version} · ${entry.createdBy ?? "system"} · ${new Date(entry.createdAt).toLocaleString()}`} className={`script-version-item ${entry.version === selectedVersion ? "active" : ""}`} onClick={() => setSelectedVersion(entry.version)}>
             <span className="script-version-dot" />
             <span className="script-version-meta">
-              <strong>Version {entry.version}{entry.version === detail.latestVersion && <span className="script-version-latest-tag">Latest</span>}</strong>
+              <strong>Version {entry.version}{entry.version === detail.latestVersion && <span className="script-version-latest-tag">In use</span>}{entry.reviewStatus !== "approved" && <span className={`script-version-latest-tag script-version-${entry.reviewStatus}-tag`}>{entry.reviewStatus}</span>}</strong>
               <span>{entry.createdBy ?? "system"} · {new Date(entry.createdAt).toLocaleString()}</span>
             </span>
           </button>)}</div>
         </section>}
-        <ScriptEditor value={content} language={language} readOnly={selectedVersionData?.version !== detail.latestVersion} onChange={setContent} />
+        <ScriptReviewNotes script={detail} version={selectedVersionData} />
+        <ScriptEditor value={content} language={language} readOnly={archived || selectedVersionData?.version !== newestVersion} onChange={setContent} />
         <FileHelperReference language={language} driver={bulkSettingsData?.settings.fileStorage.driver} />
         <ScriptArgumentsEditor argumentsList={argumentsList} onChange={setArgumentsList} />
-        <div className="script-editor-hint-row"><span className="script-editor-hint">{content !== originalContent ? `Creates version ${(detail.latestVersion ?? 0) + 1}` : "No content changes"}</span></div>
-        <div className="form-actions script-editor-actions"><div className="critical-actions"><button className="button button-danger" type="button" disabled={deleteScript.isPending} onClick={() => setDeleteOpen(true)}><Trash2 size={15} />Delete script</button><button className="button button-danger" type="button" onClick={() => { setBulkName(`${name} bulk`); setBulkDescription(""); setBulkTimeoutSeconds(defaultTimeoutSeconds); setBulkNameFilter(""); setBulkTenantCode(""); setBulkCfTunnelStatus("healthy"); setBulkEnrollmentStatus("active"); setBulkTunnelPage(1); setBulkSelectAll(false); setBulkSelectedTunnels({}); setBulkLeftChecked([]); setBulkRightChecked([]); setBulkRightPage(1); setBulkFilterAppliesToSelected(false); setBulkArgumentBindings({}); setBulkOpen(true); }}><Layers3 size={15} />Bulk execute</button></div><label className="script-save-timeout"><span className="script-editor-hint">Default timeout (seconds)</span><input type="number" min={1} max={300} value={defaultTimeoutSeconds} onChange={(event) => setDefaultTimeoutSeconds(Math.min(300, Math.max(1, Number(event.target.value) || 1)))} /></label><button className="button button-primary" type="button" disabled={!name.trim() || !content.trim() || save.isPending || deleteScript.isPending} onClick={() => save.mutate()}><Save size={15} />{save.isPending ? "Saving..." : "Save changes"}</button></div>
+        <div className="script-editor-hint-row"><span className="script-editor-hint">{content !== originalContent || argumentsChanged ? `Creates version ${newestVersion + 1}${isAdmin ? "" : ", which waits for an administrator's approval"}` : "No content changes"}</span></div>
+        <div className="form-actions script-editor-actions"><div className="critical-actions">{archived ? isAdmin && <button className="button button-secondary" type="button" disabled={restoreScript.isPending} onClick={() => restoreScript.mutate()}><RotateCcw size={15} />Restore script</button> : <button className="button button-danger" type="button" disabled={archiveScript.isPending} onClick={() => setArchiveOpen(true)}><Archive size={15} />Archive script</button>}<button className="button button-danger" type="button" disabled={archived || selectedVersionData?.reviewStatus !== "approved"} title={!archived && selectedVersionData?.reviewStatus !== "approved" ? "Bulk runs only take an approved version" : undefined} onClick={() => { setBulkName(`${name} bulk`); setBulkDescription(""); setBulkTimeoutSeconds(defaultTimeoutSeconds); setBulkNameFilter(""); setBulkTenantCode(""); setBulkCfTunnelStatus("healthy"); setBulkEnrollmentStatus("active"); setBulkTunnelPage(1); setBulkSelectAll(false); setBulkSelectedTunnels({}); setBulkLeftChecked([]); setBulkRightChecked([]); setBulkRightPage(1); setBulkFilterAppliesToSelected(false); setBulkArgumentBindings({}); setBulkOpen(true); }}><Layers3 size={15} />Bulk execute</button></div><label className="script-save-timeout"><span className="script-editor-hint">Default timeout (seconds)</span><input type="number" min={1} max={300} value={defaultTimeoutSeconds} onChange={(event) => setDefaultTimeoutSeconds(Math.min(300, Math.max(1, Number(event.target.value) || 1)))} /></label><button className="button button-primary" type="button" disabled={archived || !name.trim() || !content.trim() || save.isPending || archiveScript.isPending} onClick={() => save.mutate()}><Save size={15} />{save.isPending ? "Saving..." : isAdmin ? "Save changes" : needsApproval ? "Send for approval" : "Save draft"}</button></div>
         {selectedVersion && <section className="script-execution-history"><header><div><h3>Execution history</h3><span>Version {selectedVersion}</span></div><div className="command-history-head-actions"><ExecutionStatsSummary stats={executionSummary} /><span>{executionPagination?.total ?? 0} run{executionPagination?.total === 1 ? "" : "s"}</span><button className="icon-button" type="button" title="Refresh execution history" aria-label="Refresh execution history" disabled={refreshExecutions.isPending || executionsFetching} onClick={() => refreshExecutions.mutate()}><RefreshCw size={14} className={refreshExecutions.isPending || executionsFetching ? "spin-icon" : undefined} /></button></div></header><div className="execution-history-filters"><label className="execution-history-search"><Search size={14} /><input type="search" value={executionSearch} onChange={(event) => setExecutionSearch(event.target.value)} placeholder="Search script, description, tunnel, tenant, or code" aria-label="Search script execution history" /></label><label><span>From</span><input type="datetime-local" step="60" value={executionFrom} onChange={(event) => setExecutionFrom(event.target.value)} aria-label="Filter script execution history from time" /></label><label><span>To</span><input type="datetime-local" step="60" value={executionTo} onChange={(event) => setExecutionTo(event.target.value)} aria-label="Filter script execution history to time" /></label></div>{executionHistory.length ? <div className="script-execution-list">{executionHistory.map((item) => {
           if (item.kind === "bulk") {
             const run = item.run;
@@ -388,7 +409,7 @@ export function ScriptDrawer({ scriptId, version, initialBulkRunId, openSeq, onC
         })}</div> : <div className="quiet-empty">This script version has not been executed.</div>}{executionPagination && executionPagination.totalPages > 1 && <div className="command-history-pagination"><button className="icon-button" type="button" title="Previous execution page" aria-label="Previous execution page" disabled={executionPagination.page <= 1} onClick={() => { setExpandedExecutionId(null); setExecutionPage((page) => Math.max(1, page - 1)); }}><ChevronLeft size={15} /></button><span>Page {executionPagination.page} of {executionPagination.totalPages}</span><button className="icon-button" type="button" title="Next execution page" aria-label="Next execution page" disabled={executionPagination.page >= executionPagination.totalPages} onClick={() => { setExpandedExecutionId(null); setExecutionPage((page) => page + 1); }}><ChevronRight size={15} /></button></div>}</section>}
       </div>}
     </SideDrawer>
-    <Modal open={deleteOpen} title={`Delete script · ${name}`} onClose={() => setDeleteOpen(false)}><div className="delete-confirmation"><div className="inline-alert"><AlertTriangle size={15} />This permanently deletes the saved script, every version, and all related execution history. This action cannot be undone.</div><div className="form-actions"><button className="button button-secondary" type="button" onClick={() => setDeleteOpen(false)}>Cancel</button><button className="button button-danger" type="button" disabled={deleteScript.isPending} onClick={() => deleteScript.mutate()}><Trash2 size={15} />{deleteScript.isPending ? "Deleting..." : "Delete permanently"}</button></div></div></Modal>
+    <Modal open={archiveOpen} title={`Archive script · ${detail?.name ?? ""}`} onClose={() => setArchiveOpen(false)}><div className="delete-confirmation"><div className="inline-alert"><AlertTriangle size={15} />{needsApproval ? "An administrator has to approve this. Then the" : "The"} script leaves the library and can no longer run, also from automation rules that use it. Its versions and execution history are kept, and an administrator can restore it.</div><div className="form-actions"><button className="button button-secondary" type="button" onClick={() => setArchiveOpen(false)}>Cancel</button><button className="button button-danger" type="button" disabled={archiveScript.isPending} onClick={() => archiveScript.mutate()}><Archive size={15} />{needsApproval ? "Ask to archive" : "Archive"}</button></div></div></Modal>
     <Modal open={bulkOpen} title={`Bulk execute · ${name}`} onClose={() => setBulkOpen(false)} width="extra-wide">
       <div className="bulk-execute-form">
         <div className="bulk-run-metadata-grid"><label className="field"><span className="field-label">Run name</span><input value={bulkName} maxLength={120} onChange={(event) => setBulkName(event.target.value)} /></label><label className="field"><span className="field-label">Description</span><input value={bulkDescription} maxLength={1000} onChange={(event) => setBulkDescription(event.target.value)} placeholder="Change ticket, purpose, or rollout context" /></label></div>

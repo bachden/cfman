@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Braces, CheckCircle2, ChevronLeft, ChevronRight, ExternalLink, FilePlus2, Globe2, Layers3, MonitorUp, RefreshCw, Save, Search, Settings2, ShieldAlert, ShieldCheck, TerminalSquare, Trash2, Unplug, Workflow } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "../api";
@@ -647,7 +647,7 @@ function CommandExecutionPanel({ tunnel, focusExecutionId }: { tunnel: Tunnel; f
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { openScriptDrawer, openAutomationRuleDrawer } = useDrawers();
-  const { isAdmin } = useCurrentUser();
+  const { id: userId, isAdmin } = useCurrentUser();
   const [selectedScriptId, setSelectedScriptId] = useState("");
   const [selectedVersionId, setSelectedVersionId] = useState("");
   const [timeoutSeconds, setTimeoutSeconds] = useState(60);
@@ -700,7 +700,11 @@ function CommandExecutionPanel({ tunnel, focusExecutionId }: { tunnel: Tunnel; f
     enabled: Boolean(selectedScriptId)
   });
   const selectedScript = selectedScriptData?.script;
-  const selectedScriptVersion = selectedScript?.versions.find((version) => version.id === selectedVersionId) ?? selectedScript?.versions[0];
+  // Approved versions, and the user's own that still wait for approval: the
+  // server refuses to run any other. The newest approved one is the default.
+  const runnableVersions = useMemo(() => (selectedScript?.versions ?? []).filter((version) => version.reviewStatus === "approved" || (version.reviewStatus === "pending" && version.createdById === userId)), [selectedScript, userId]);
+  const defaultVersion = runnableVersions.find((version) => version.reviewStatus === "approved") ?? runnableVersions[0];
+  const selectedScriptVersion = runnableVersions.find((version) => version.id === selectedVersionId) ?? defaultVersion;
   const { data: resolvedVariableData, isLoading: variablesLoading, isError: variablesErrored, error: variablesError, refetch: refetchVariables } = useQuery({
     queryKey: ["resolved-execution-variables", tunnel.id, executionMode, selectedVersionId],
     queryFn: () => api.post<{ arguments: ScriptArgument[]; availableVariables: ExecutionVariables; sources: Record<string, string> }>(`/api/tunnels/${tunnel.id}/execution-variables/resolve`, executionMode === "saved" ? { scriptVersionId: selectedVersionId } : {}),
@@ -709,8 +713,8 @@ function CommandExecutionPanel({ tunnel, focusExecutionId }: { tunnel: Tunnel; f
   const scriptOptions = scriptData?.scripts ?? [];
   const pickerOptions = scriptOptions.map((script) => ({ value: script.id, label: `${script.name} · ${script.platform}` }));
   useEffect(() => {
-    if (selectedScript && selectedScript.versions[0] && !selectedScript.versions.some((version) => version.id === selectedVersionId)) setSelectedVersionId(selectedScript.versions[0].id);
-  }, [selectedScript, selectedVersionId]);
+    if (defaultVersion && !runnableVersions.some((version) => version.id === selectedVersionId)) setSelectedVersionId(defaultVersion.id);
+  }, [defaultVersion, runnableVersions, selectedVersionId]);
   useEffect(() => {
     if (executionMode === "saved" && selectedScript) setTimeoutSeconds(Math.round(selectedScript.defaultTimeoutMs / 1000));
   }, [executionMode, selectedScript]);
@@ -774,7 +778,7 @@ function CommandExecutionPanel({ tunnel, focusExecutionId }: { tunnel: Tunnel; f
         queryClient.invalidateQueries({ queryKey: ["scripts"] }),
         queryClient.invalidateQueries({ queryKey: ["script-detail", created.id] })
       ]);
-      toast.success("Quick script created");
+      toast.success(isAdmin ? "Quick script created" : "Script sent for approval. You can already run it here");
     },
     onError: (error) => toast.error(error instanceof Error ? error.message : "Unable to create script")
   });
@@ -824,7 +828,7 @@ function CommandExecutionPanel({ tunnel, focusExecutionId }: { tunnel: Tunnel; f
         queryClient.invalidateQueries({ queryKey: ["scripts"] }),
         queryClient.invalidateQueries({ queryKey: ["script-detail", saved.scriptId] })
       ]);
-      toast.success(saved.alreadySaved ? "Script is already in the library" : "Inline script saved to the library");
+      toast.success(saved.alreadySaved ? "Script is already in the library" : isAdmin ? "Inline script saved to the library" : "Inline script sent for approval");
     },
     onError: (error) => toast.error(error instanceof Error ? error.message : "Unable to save inline script")
   });
@@ -855,7 +859,7 @@ function CommandExecutionPanel({ tunnel, focusExecutionId }: { tunnel: Tunnel; f
               { label: "Manage scripts", icon: <Settings2 size={14} />, onSelect: () => navigate("/scripts") },
               { label: "Create new", icon: <FilePlus2 size={14} />, onSelect: openQuickCreate }
             ]} /></label>
-            <label className="field"><span className="field-label">Version <FieldHelp text="Select the exact immutable script version to execute. The execution history retains this version reference." /></span><select value={selectedVersionId} disabled={!selectedScript} onChange={(event) => setSelectedVersionId(event.target.value)}>{!selectedScript && <option value="">Select a script first</option>}{selectedScript && !selectedScript.versions.length && <option value="">No version available</option>}{selectedScript?.versions.map((version) => <option value={version.id} key={version.id}>Version {version.version}</option>)}</select></label>
+            <label className="field"><span className="field-label">Version <FieldHelp text="Select the exact immutable script version to execute. The execution history retains this version reference." /></span><select value={selectedVersionId} disabled={!selectedScript} onChange={(event) => setSelectedVersionId(event.target.value)}>{!selectedScript && <option value="">Select a script first</option>}{selectedScript && !runnableVersions.length && <option value="">No approved version</option>}{runnableVersions.map((version) => <option value={version.id} key={version.id}>Version {version.version}{version.reviewStatus === "pending" ? " (waits for approval)" : ""}</option>)}</select></label>
           </div>
           {selectedScript && selectedScriptVersion && <div className="command-script-preview"><header><div><strong>Script preview</strong><span>{selectedScript.name} · Version {selectedScriptVersion.version}</span></div><code>{selectedScript.language}</code></header><ScriptEditor value={selectedScriptVersion.content} language={selectedScript.language} height="220px" readOnly /></div>}
         </div> : <div className="command-inline-script">

@@ -12,6 +12,8 @@ import { HostPlatformIcon } from "../components/HostPlatformIcon";
 import { Modal } from "../components/Modal";
 import { PageHeader } from "../components/PageHeader";
 import { ScriptEditor } from "../components/ScriptEditor";
+import { ScriptReviewQueue } from "../components/ScriptReview";
+import { useCurrentUser } from "../components/CurrentUser";
 import { SearchableSelect } from "../components/SearchableSelect";
 import type { ManagedScriptSummary, ScriptArgument } from "../types";
 
@@ -26,6 +28,11 @@ const platformFilterOptions = [
   { value: "unix", label: "Unix" }
 ];
 
+const stateFilterOptions = [
+  { value: "", label: "In the library" },
+  { value: "archived", label: "Archived" }
+];
+
 type ScriptListPage = {
   scripts: ManagedScriptSummary[];
   pagination: { page: number; pageSize: number; total: number; totalPages: number };
@@ -37,6 +44,8 @@ export function ScriptsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [nameFilter, setNameFilter] = useState("");
   const [platformFilter, setPlatformFilter] = useState<"" | "windows" | "unix">("");
+  const [archived, setArchived] = useState(false);
+  const { isAdmin } = useCurrentUser();
   const [scriptPage, setScriptPage] = useState(1);
   const [createOpen, setCreateOpen] = useState(false);
   const [createName, setCreateName] = useState("");
@@ -47,17 +56,17 @@ export function ScriptsPage() {
   const [createContent, setCreateContent] = useState(defaultContent.windows);
   const [createArguments, setCreateArguments] = useState<ScriptArgument[]>([]);
   const scriptPageSize = 12;
-  const scriptParams = new URLSearchParams({ page: String(scriptPage), pageSize: String(scriptPageSize) });
+  const scriptParams = new URLSearchParams({ page: String(scriptPage), pageSize: String(scriptPageSize), archived: String(archived) });
   if (nameFilter.trim()) scriptParams.set("name", nameFilter.trim());
   if (platformFilter) scriptParams.set("platform", platformFilter);
   const { data, isLoading } = useQuery({
-    queryKey: ["scripts", nameFilter, platformFilter, scriptPage, scriptPageSize],
+    queryKey: ["scripts", nameFilter, platformFilter, archived, scriptPage, scriptPageSize],
     queryFn: () => api.get<ScriptListPage>(`/api/scripts?${scriptParams.toString()}`)
   });
   const scripts = data?.scripts ?? [];
   const scriptPagination = data?.pagination;
 
-  useEffect(() => setScriptPage(1), [nameFilter, platformFilter]);
+  useEffect(() => setScriptPage(1), [nameFilter, platformFilter, archived]);
 
   useEffect(() => {
     const linkedScriptId = searchParams.get("scriptId");
@@ -92,7 +101,7 @@ export function ScriptsPage() {
     onSuccess: async (result) => {
       setCreateOpen(false);
       await queryClient.invalidateQueries({ queryKey: ["scripts"] });
-      toast.success("Script created");
+      toast.success(isAdmin ? "Script created" : "Script sent for approval");
       openScriptDrawer(result.id);
       setSearchParams({ scriptId: result.id }, { replace: true });
     },
@@ -106,15 +115,17 @@ export function ScriptsPage() {
 
   return <div className="page">
     <PageHeader title="Script library" eyebrow="Versioned tunnel automation" actions={<><button className="button button-secondary" type="button" onClick={() => refresh.mutate()} disabled={refresh.isPending}><RefreshCw size={15} className={refresh.isPending ? "spin-icon" : undefined} />{refresh.isPending ? "Refreshing..." : "Refresh"}</button><button className="button button-primary" type="button" onClick={openCreate}><FilePlus2 size={16} />New script</button></>} />
+    <ScriptReviewQueue />
     <div className="toolbar">
       <label className="search-box"><Search size={15} /><input value={nameFilter} onChange={(event) => setNameFilter(event.target.value)} placeholder="Search script names" /></label>
       <div className="script-platform-filter"><SearchableSelect name="platformFilter" options={platformFilterOptions} ariaLabel="Filter scripts by platform" emptyMessage="No matching platforms" onValueChange={(value) => setPlatformFilter(value as typeof platformFilter)} /></div>
+      <div className="script-platform-filter"><SearchableSelect name="stateFilter" options={stateFilterOptions} ariaLabel="Show scripts in the library or archived ones" emptyMessage="No match" onValueChange={(value) => setArchived(value === "archived")} /></div>
     </div>
     <section className="panel table-panel script-table-panel">
       <div className="table-scroll"><table><thead><tr><th>Script</th><th>Language</th><th>Versions</th><th>Executions</th></tr></thead><tbody>
-        {isLoading ? <tr><td colSpan={4}><div className="quiet-empty">Loading scripts...</div></td></tr> : scripts.length === 0 ? <tr><td colSpan={4}><div className="quiet-empty">No scripts saved yet.</div></td></tr> : scripts.map((script) => (
+        {isLoading ? <tr><td colSpan={4}><div className="quiet-empty">Loading scripts...</div></td></tr> : scripts.length === 0 ? <tr><td colSpan={4}><div className="quiet-empty">{archived ? "No archived scripts." : "No scripts saved yet."}</div></td></tr> : scripts.map((script) => (
           <tr key={script.id} className="data-row" onClick={() => openScript(script)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openScript(script); } }} tabIndex={0}>
-            <td><div className="primary-cell"><strong className="script-name-cell"><HostPlatformIcon platform={script.platform} size={15} />{script.name}</strong><span>{script.description || "No description"}</span></div></td>
+            <td><div className="primary-cell"><strong className="script-name-cell"><HostPlatformIcon platform={script.platform} size={15} />{script.name}{!script.archivedAt && (script.latestVersion === null || script.pendingVersionCount + script.pendingRequestCount > 0) && <span className="script-version-latest-tag script-version-pending-tag">{script.pendingVersionCount + script.pendingRequestCount > 0 ? "Waiting for approval" : "Not approved"}</span>}</strong><span>{script.description || "No description"}</span></div></td>
             <td>{script.language}</td>
             <td>{script.versionCount} version{script.versionCount === 1 ? "" : "s"}</td>
             <td><ExecutionStatsSummary stats={script.executionStats} /></td>
@@ -134,7 +145,7 @@ export function ScriptsPage() {
         </div>
         <ScriptArgumentsEditor argumentsList={createArguments} onChange={setCreateArguments} />
         <ScriptEditor value={createContent} language={createLanguage} height="300px" onChange={setCreateContent} />
-        <div className="form-actions"><span className="script-editor-hint">Creates version 1</span><button className="button button-primary" type="button" disabled={!createName.trim() || !createContent.trim() || create.isPending} onClick={() => create.mutate()}><Save size={15} />{create.isPending ? "Saving..." : "Create script"}</button></div>
+        <div className="form-actions"><span className="script-editor-hint">Creates version 1{isAdmin ? "" : ", which waits for an administrator's approval"}</span><button className="button button-primary" type="button" disabled={!createName.trim() || !createContent.trim() || create.isPending} onClick={() => create.mutate()}><Save size={15} />{create.isPending ? "Saving..." : "Create script"}</button></div>
       </div>
     </Modal>
   </div>;

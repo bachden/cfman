@@ -1,4 +1,4 @@
-import Editor, { loader } from "@monaco-editor/react";
+import Editor, { DiffEditor, loader } from "@monaco-editor/react";
 import * as monaco from "monaco-editor/editor/editor.api";
 import EditorWorker from "monaco-editor/editor/editor.worker?worker";
 // The "language/typescript/monaco.contribution" entry only re-exports this
@@ -18,7 +18,7 @@ import "monaco-editor/languages/definitions/powershell/register";
 import "monaco-editor/languages/definitions/shell/register";
 import "monaco-editor/languages/definitions/javascript/register";
 import { ShieldAlert } from "lucide-react";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
 const NON_ASCII_PATTERN = /[^\x00-\x7F]/;
 
@@ -113,4 +113,38 @@ export function ScriptEditor({ value, language, onChange, readOnly = false, heig
   />
     {hasEncodingRisk && <div className="command-note script-editor-encoding-note"><ShieldAlert size={14} />This script contains non-ASCII characters (accents, symbols, emoji). On a Windows PowerShell target, these may print as "?" in captured output. Prefer plain ASCII where exact rendering matters.</div>}
   </div>;
+}
+
+/** Read-only comparison, for whoever has to approve the change. */
+export function ScriptDiff({ original, modified, language, height = "300px" }: { original: string; modified: string; language: "powershell" | "bash" | "sh"; height?: string }) {
+  // The wrapper disposes the two texts before the editor showing them, which
+  // the editor reports as an error. So it is told to keep them, and they are
+  // disposed here once it is gone.
+  const models = useRef<monaco.editor.IDiffEditorModel | null>(null);
+  useEffect(() => () => {
+    const kept = models.current;
+    setTimeout(() => { kept?.original.dispose(); kept?.modified.dispose(); });
+  }, []);
+  return <div className="script-editor"><DiffEditor
+    keepCurrentOriginalModel
+    keepCurrentModifiedModel
+    onMount={(editor) => { models.current = editor.getModel(); }}
+    height={height}
+    language={language === "powershell" ? "powershell" : "shell"}
+    theme="vs-dark"
+    original={original}
+    modified={modified}
+    options={{
+      readOnly: true,
+      renderSideBySide: false,
+      minimap: { enabled: false },
+      fontFamily: codeFontFamily,
+      fontSize: 13,
+      lineHeight: 20,
+      fontLigatures: false,
+      scrollBeyondLastLine: false,
+      wordWrap: "on",
+      automaticLayout: true
+    }}
+  /></div>;
 }

@@ -162,7 +162,15 @@ Manage accounts under **Users**. Everyone changes their own password and signs o
 
 On a tunnel they were given, staff can view it, run saved and inline scripts, transfer files, verify endpoints, and open browser RDP or SSH. They cannot add, delete, enroll, upgrade, or reconfigure tunnels. Browser RDP and SSH are also guarded by Cloudflare Access, so a staff member's email has to be among the account's operator emails.
 
-The script library is shared by every user: staff can create, edit, version, and delete any script, and save an inline run as one. Their bulk runs only target the tunnels they were given, and they only see runs on those tunnels. Automation rules stay with admins, but a rule that looks up a script's latest version also runs what staff changed in it, on any tunnel the rule targets. Deleting a script deletes its run history on every tunnel.
+The script library is shared by every user: everyone reads and runs what is in it, but what staff put there waits for an administrator.
+
+- A version that staff add, a script they create, or an inline run they save is **pending**. Automation rules that look up a script and bulk runs use the newest approved version meanwhile. Its author can already run a pending version, on one tunnel at a time.
+- When staff rename a script that is in use, change its other details, or archive it, that becomes a request and changes nothing until it is approved. A script of their own in which nothing was approved yet they change freely.
+- Owners and admins approve or reject on the **Scripts** page, in a browser: no MCP token can. A rejection needs a reason, which is shown on the script. What they change themselves is approved right away, also through MCP.
+
+Scripts are archived, not deleted. An archived script cannot run, not even from an automation rule; its versions and run history stay, its name becomes free, and an admin can restore it.
+
+Staff bulk runs only target the tunnels they were given, and staff only see runs on those tunnels. Automation rules stay with admins.
 
 The file store is open to every user: staff can browse, upload, rename, and delete anything in it. Only an admin can change the upload limit or send a stored file to a notification channel.
 

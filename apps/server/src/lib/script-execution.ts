@@ -75,7 +75,7 @@ export async function executeScriptOnTunnel(input: ExecuteScriptOnTunnelInput): 
   if (input.scriptVersionId) {
     const scriptVersionResult = await pool.query(
       `SELECT v.id, v.content, v.version, v.arguments, s.id AS script_id, s.name, s.platform, s.language,
-              s.default_timeout_ms AS "defaultTimeoutMs"
+              s.default_timeout_ms AS "defaultTimeoutMs", s.archived_at, v.review_status, v.created_by
          FROM managed_script_versions v
          JOIN managed_scripts s ON s.id = v.script_id
         WHERE v.id = $1`,
@@ -83,6 +83,14 @@ export async function executeScriptOnTunnel(input: ExecuteScriptOnTunnelInput): 
     );
     const managedScript = scriptVersionResult.rows[0];
     if (!managedScript) throw new ScriptExecutionError(404, "Script version not found");
+    if (managedScript.archived_at) throw new ScriptExecutionError(409, `Script "${managedScript.name}" is archived`);
+    // Whoever wrote a version can try it before it is approved, on one tunnel
+    // at a time and by hand, as they could with the same text inline.
+    const ownDraft = managedScript.review_status === "pending" && input.requestedVia !== "automation"
+      && input.requestedBy !== null && managedScript.created_by === input.requestedBy;
+    if (managedScript.review_status !== "approved" && !ownDraft) {
+      throw new ScriptExecutionError(409, `Version ${managedScript.version} of "${managedScript.name}" is not approved`);
+    }
     if (managedScript.platform !== enrollmentPlatform) {
       throw new ScriptExecutionError(409, `This script is for ${managedScript.platform}, but the active enrollment is ${enrollmentPlatform}`);
     }

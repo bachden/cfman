@@ -1,12 +1,13 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { writeAudit } from "../lib/audit.js";
-import { requireUser } from "../lib/auth.js";
+import { requireAdmin, requireAdminSession, requireUser } from "../lib/auth.js";
 import { createCommandExecution, executeTunnelScript, getCommandAgentConfig } from "../lib/command-agent.js";
 import { pool, withTransaction } from "../lib/database.js";
 import { appendNameFilter, nameFilterFields, validateNameFilter } from "../lib/name-filter.js";
 import { argumentBindingsSchema, applyScriptArguments, describeArgumentValueSources, resolveArgumentValues, resolveAvailableVariablesForTunnels, scriptArgumentsSchema } from "../lib/execution-variables.js";
 import { appendTunnelAccess, canReachTunnel, isStaff, tunnelAccessCondition } from "../lib/staff-access.js";
+import { archiveScript, initialReview, latestApprovedVersionJoin, lockActiveScript, restoreScript, reviewRequest, reviewVersion, updateScriptDetails } from "../lib/script-review.js";
 import { latestEnrollmentJoin, onboardingStatusExpression } from "./tunnels.js";
 
 const platformSchema = z.enum(["windows", "unix"]);
@@ -61,15 +62,29 @@ const bulkExecuteSchema = z.object({
 const scriptListQuerySchema = z.object({
   ...nameFilterFields,
   platform: platformSchema.optional(),
+  archived: z.enum(["true", "false"]).default("false"),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(5).max(100).default(100)
 }).superRefine(validateNameFilter);
+
+const reviewSchema = z.object({
+  decision: z.enum(["approve", "reject"]),
+  note: z.string().trim().max(1_000).default("")
+}).refine((value) => value.decision === "approve" || value.note.length > 0, { path: ["note"], message: "Say why it is rejected" });
 
 function validateLanguage(platform: "windows" | "unix", language: "powershell" | "bash" | "sh"): string | null {
   if (platform === "windows" && language !== "powershell") return "Windows scripts must use PowerShell";
   if (platform === "unix" && language === "powershell") return "Unix scripts must use Bash or sh";
   return null;
 }
+
+// latestVersion is the newest approved one: what automation and bulk runs use,
+// and null while nothing in the script was approved.
+const versionJoins = `${latestApprovedVersionJoin("v.id, v.version")}
+  LEFT JOIN LATERAL (
+    SELECT count(*)::int AS total, (count(*) FILTER (WHERE v.review_status = 'pending'))::int AS pending
+      FROM managed_script_versions v WHERE v.script_id = s.id
+  ) versions ON TRUE`;
 
 const scriptSummary = `jsonb_build_object(
   'id', s.id,
@@ -80,7 +95,11 @@ const scriptSummary = `jsonb_build_object(
   'defaultTimeoutMs', s.default_timeout_ms,
   'latestVersion', latest.version,
   'latestVersionId', latest.id,
-  'versionCount', COALESCE(latest."versionCount", 0),
+  'versionCount', versions.total,
+  'pendingVersionCount', versions.pending,
+  'pendingRequestCount', (SELECT count(*)::int FROM managed_script_requests r WHERE r.script_id = s.id AND r.status = 'pending'),
+  'createdById', s.created_by,
+  'archivedAt', s.archived_at,
   'executionStats', jsonb_build_object(
     'total', execution_stats.total,
     'succeeded', execution_stats.succeeded,
@@ -94,20 +113,20 @@ const scriptSummary = `jsonb_build_object(
   'createdAt', s.created_at
 )`;
 
-// The library is shared by every user, staff included. What a script did on a
-// tunnel is not: runs, their counts, and bulk targets stay within the tunnels
+// The library is shared by every user, staff included, but what staff change in
+// it waits for an administrator. What a script did on a tunnel is not shared: runs, their counts, and bulk targets stay within the tunnels
 // the user may reach.
 export async function scriptRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/scripts", { preHandler: requireUser }, async (request) => {
     const query = scriptListQuerySchema.parse(request.query);
-    const conditions: string[] = [];
+    const conditions = [`s.archived_at IS ${query.archived === "true" ? "NOT NULL" : "NULL"}`];
     const values: unknown[] = [];
     if (query.platform) {
       values.push(query.platform);
       conditions.push(`s.platform = $${values.length}`);
     }
     appendNameFilter(conditions, values, "s.name", query);
-    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+    const where = `WHERE ${conditions.join(" AND ")}`;
     const offset = (query.page - 1) * query.pageSize;
     const pageValues = [...values, query.pageSize, offset];
     const access = tunnelAccessCondition(pageValues, "ce.tunnel_id", request.authUser!);
@@ -117,13 +136,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
       pool.query(
         `SELECT ${scriptSummary} AS script
          FROM managed_scripts s
-         LEFT JOIN LATERAL (
-           SELECT v.id, v.version, count(*) OVER()::int AS "versionCount"
-             FROM managed_script_versions v
-            WHERE v.script_id = s.id
-            ORDER BY v.version DESC
-           LIMIT 1
-         ) latest ON true
+         ${versionJoins}
          LEFT JOIN LATERAL (
            SELECT count(*)::int AS total,
                   (count(*) FILTER (WHERE ce.status = 'succeeded'))::int AS succeeded,
@@ -161,21 +174,52 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
+  app.get("/api/scripts/reviews", { preHandler: requireAdmin }, async () => {
+    const result = await pool.query(
+      `SELECT * FROM (
+         SELECT s.id AS "scriptId", s.name AS "scriptName", s.platform, 'version' AS kind, v.id, v.version,
+                u.username AS "requestedBy", v.created_at AS "createdAt"
+           FROM managed_script_versions v
+           JOIN managed_scripts s ON s.id = v.script_id
+           LEFT JOIN users u ON u.id = v.created_by
+          WHERE v.review_status = 'pending' AND s.archived_at IS NULL
+         UNION ALL
+         SELECT s.id, s.name, s.platform, r.kind, r.id, NULL, u.username, r.created_at
+           FROM managed_script_requests r
+           JOIN managed_scripts s ON s.id = r.script_id
+           LEFT JOIN users u ON u.id = r.requested_by
+          WHERE r.status = 'pending' AND s.archived_at IS NULL
+       ) pending ORDER BY "createdAt"`
+    );
+    return { reviews: result.rows };
+  });
+
+  // Browser only: an AI agent holding an administrator's MCP token must not be
+  // able to approve what another agent submitted.
+  app.post("/api/scripts/:id/versions/:versionId/review", { preHandler: requireAdminSession }, async (request) => {
+    const { id, versionId } = z.object({ id: z.string().uuid(), versionId: z.string().uuid() }).parse(request.params);
+    return reviewVersion(request.authUser!, id, versionId, reviewSchema.parse(request.body));
+  });
+
+  app.post("/api/scripts/:id/requests/:requestId/review", { preHandler: requireAdminSession }, async (request) => {
+    const { id, requestId } = z.object({ id: z.string().uuid(), requestId: z.string().uuid() }).parse(request.params);
+    return reviewRequest(request.authUser!, id, requestId, reviewSchema.parse(request.body));
+  });
+
+  app.post("/api/scripts/:id/restore", { preHandler: requireAdmin }, async (request) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    return restoreScript(request.authUser!, id);
+  });
+
   app.get("/api/scripts/:id", { preHandler: requireUser }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const summaryValues: unknown[] = [id];
     const access = tunnelAccessCondition(summaryValues, "ce.tunnel_id", request.authUser!);
-    const [summaryResult, versionsResult] = await Promise.all([
+    const [summaryResult, versionsResult, requestsResult] = await Promise.all([
       pool.query(
         `SELECT ${scriptSummary} AS script
            FROM managed_scripts s
-           LEFT JOIN LATERAL (
-             SELECT v.id, v.version, count(*) OVER()::int AS "versionCount"
-               FROM managed_script_versions v
-              WHERE v.script_id = s.id
-              ORDER BY v.version DESC
-             LIMIT 1
-           ) latest ON true
+           ${versionJoins}
            LEFT JOIN LATERAL (
              SELECT count(*)::int AS total,
                     (count(*) FILTER (WHERE ce.status = 'succeeded'))::int AS succeeded,
@@ -193,16 +237,30 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
         summaryValues
       ),
       pool.query(
-        `SELECT v.id, v.version, v.content, v.arguments, v.created_at AS "createdAt", u.username AS "createdBy"
+        `SELECT v.id, v.version, v.content, v.arguments, v.created_at AS "createdAt", u.username AS "createdBy",
+                v.created_by AS "createdById", v.review_status AS "reviewStatus", v.review_note AS "reviewNote",
+                v.reviewed_at AS "reviewedAt", reviewer.username AS "reviewedBy"
            FROM managed_script_versions v
            LEFT JOIN users u ON u.id = v.created_by
+           LEFT JOIN users reviewer ON reviewer.id = v.reviewed_by
           WHERE v.script_id = $1
           ORDER BY v.version DESC`,
+        [id]
+      ),
+      // The last answer to each kind stays visible, so whoever asked can read it.
+      pool.query(
+        `SELECT DISTINCT ON (r.kind) r.id, r.kind, r.changes, r.status, r.created_at AS "createdAt", u.username AS "requestedBy",
+                r.review_note AS "reviewNote", r.reviewed_at AS "reviewedAt", reviewer.username AS "reviewedBy"
+           FROM managed_script_requests r
+           LEFT JOIN users u ON u.id = r.requested_by
+           LEFT JOIN users reviewer ON reviewer.id = r.reviewed_by
+          WHERE r.script_id = $1 AND r.status <> 'replaced'
+          ORDER BY r.kind, r.created_at DESC`,
         [id]
       )
     ]);
     if (!summaryResult.rowCount) return reply.code(404).send({ error: "Script not found" });
-    return { script: { ...summaryResult.rows[0].script, versions: versionsResult.rows } };
+    return { script: { ...summaryResult.rows[0].script, versions: versionsResult.rows, requests: requestsResult.rows } };
   });
 
   app.get("/api/scripts/:id/executions", { preHandler: requireUser }, async (request, reply) => {
@@ -625,13 +683,15 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     const body = bulkExecuteSchema.parse(request.body);
     const selectedVersion = await pool.query(
       `SELECT v.id, v.version, v.content, v.arguments, s.id AS "scriptId", s.name AS "scriptName", s.platform, s.language,
-              s.default_timeout_ms AS "defaultTimeoutMs"
+              s.default_timeout_ms AS "defaultTimeoutMs", v.review_status AS "reviewStatus", s.archived_at AS "archivedAt"
          FROM managed_script_versions v JOIN managed_scripts s ON s.id = v.script_id
         WHERE v.id = $1 AND s.id = $2`,
       [body.scriptVersionId, id]
     );
     const version = selectedVersion.rows[0];
     if (!version) return reply.code(404).send({ error: "Script version not found" });
+    if (version.archivedAt) return reply.code(409).send({ error: "This script is archived" });
+    if (version.reviewStatus !== "approved") return reply.code(409).send({ error: `Version ${version.version} is not approved. Bulk runs only take approved versions` });
     const requestedVia = request.authUser!.sessionId === null ? "mcp" : "web";
     const filters = body.filters;
     const values: unknown[] = [];
@@ -781,6 +841,7 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
     const body = scriptCreateSchema.parse(request.body);
     const languageError = validateLanguage(body.platform, body.language);
     if (languageError) return reply.code(400).send({ error: languageError });
+    const review = initialReview(request.authUser!);
     const created = await withTransaction(async (client) => {
       const script = await client.query(
         `INSERT INTO managed_scripts(name, platform, language, description, default_timeout_ms, created_by)
@@ -789,93 +850,54 @@ export async function scriptRoutes(app: FastifyInstance): Promise<void> {
         [body.name, body.platform, body.language, body.description, body.defaultTimeoutMs, request.authUser!.id]
       );
       const version = await client.query(
-        `INSERT INTO managed_script_versions(script_id, version, content, arguments, created_by)
-         VALUES ($1, 1, $2, $3, $4)
+        `INSERT INTO managed_script_versions(script_id, version, content, arguments, created_by, review_status, reviewed_by, reviewed_at)
+         VALUES ($1, 1, $2, $3, $4, $5, $6, $7)
          RETURNING id, version`,
-        [script.rows[0].id, body.content, JSON.stringify(body.arguments), request.authUser!.id]
+        [script.rows[0].id, body.content, JSON.stringify(body.arguments), request.authUser!.id, review.status, review.reviewedBy, review.reviewedAt]
       );
       await writeAudit({
         actorUserId: request.authUser!.id,
         action: "script.created",
         entityType: "script",
         entityId: script.rows[0].id,
-        details: { platform: body.platform, language: body.language, version: 1 }
+        details: { platform: body.platform, language: body.language, version: 1, reviewStatus: review.status }
       }, client);
       return { id: script.rows[0].id as string, versionId: version.rows[0].id as string };
     });
-    return reply.code(201).send({ id: created.id, versionId: created.versionId });
+    return reply.code(201).send({ id: created.id, versionId: created.versionId, reviewStatus: review.status });
   });
 
   app.patch("/api/scripts/:id", { preHandler: requireUser }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
-    const body = scriptUpdateSchema.parse(request.body);
-    const current = await pool.query("SELECT platform, language FROM managed_scripts WHERE id = $1", [id]);
-    if (!current.rowCount) return reply.code(404).send({ error: "Script not found" });
-    const language = body.language ?? current.rows[0].language;
-    const languageError = validateLanguage(current.rows[0].platform, language);
-    if (languageError) return reply.code(400).send({ error: languageError });
-    const result = await pool.query(
-      `UPDATE managed_scripts
-          SET name = COALESCE($1, name), language = COALESCE($2, language),
-              description = COALESCE($3, description), default_timeout_ms = COALESCE($4, default_timeout_ms),
-              updated_at = now()
-        WHERE id = $5
-        RETURNING id`,
-      [body.name ?? null, body.language ?? null, body.description ?? null, body.defaultTimeoutMs ?? null, id]
-    );
-    await writeAudit({ actorUserId: request.authUser!.id, action: "script.updated", entityType: "script", entityId: id, details: body });
-    return { success: Boolean(result.rowCount) };
+    const result = await updateScriptDetails(request.authUser!, id, scriptUpdateSchema.parse(request.body), validateLanguage);
+    return reply.code(result.pendingReview ? 202 : 200).send(result);
   });
 
+  // Archives: the script leaves the library and can no longer run, while its
+  // versions and what it did on every tunnel stay.
   app.delete("/api/scripts/:id", { preHandler: requireUser }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
-    const deleted = await withTransaction(async (client) => {
-      const script = await client.query("SELECT id, name FROM managed_scripts WHERE id = $1 FOR UPDATE", [id]);
-      if (!script.rowCount) return null;
-      const executions = await client.query(
-        `DELETE FROM tunnel_command_executions
-          WHERE script_version_id IN (SELECT id FROM managed_script_versions WHERE script_id = $1)
-             OR saved_script_id = $1
-             OR saved_script_version_id IN (SELECT id FROM managed_script_versions WHERE script_id = $1)
-        RETURNING id`,
-        [id]
-      );
-      await client.query("DELETE FROM managed_scripts WHERE id = $1", [id]);
-      await writeAudit({
-        actorUserId: request.authUser!.id,
-        action: "script.deleted",
-        entityType: "script",
-        entityId: id,
-        details: { name: script.rows[0].name, deletedExecutionCount: executions.rowCount }
-      }, client);
-      return {
-        scriptId: id,
-        scriptName: script.rows[0].name as string,
-        deletedExecutionCount: executions.rowCount ?? 0
-      };
-    });
-    if (!deleted) return reply.code(404).send({ error: "Script not found" });
-    return { success: true, ...deleted };
+    const result = await archiveScript(request.authUser!, id);
+    return reply.code(result.pendingReview ? 202 : 200).send(result);
   });
 
   app.post("/api/scripts/:id/versions", { preHandler: requireUser }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const body = versionSchema.parse(request.body);
+    const review = initialReview(request.authUser!);
     const version = await withTransaction(async (client) => {
-      const script = await client.query("SELECT id FROM managed_scripts WHERE id = $1 FOR UPDATE", [id]);
-      if (!script.rowCount) return null;
+      await lockActiveScript(client, id);
       const next = await client.query("SELECT COALESCE(MAX(version), 0) + 1 AS version FROM managed_script_versions WHERE script_id = $1", [id]);
       const inserted = await client.query(
-        `INSERT INTO managed_script_versions(script_id, version, content, arguments, created_by)
-         VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO managed_script_versions(script_id, version, content, arguments, created_by, review_status, reviewed_by, reviewed_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          RETURNING id, version`,
-        [id, next.rows[0].version, body.content, JSON.stringify(body.arguments), request.authUser!.id]
+        [id, next.rows[0].version, body.content, JSON.stringify(body.arguments), request.authUser!.id, review.status, review.reviewedBy, review.reviewedAt]
       );
       await client.query("UPDATE managed_scripts SET updated_at = now() WHERE id = $1", [id]);
-      await writeAudit({ actorUserId: request.authUser!.id, action: "script.version_created", entityType: "script", entityId: id, details: { version: inserted.rows[0].version } }, client);
+      await writeAudit({ actorUserId: request.authUser!.id, action: "script.version_created", entityType: "script", entityId: id, details: { version: inserted.rows[0].version, reviewStatus: review.status } }, client);
       return inserted.rows[0];
     });
-    if (!version) return reply.code(404).send({ error: "Script not found" });
-    return reply.code(201).send({ versionId: version.id, version: version.version });
+    return reply.code(201).send({ versionId: version.id, version: version.version, reviewStatus: review.status });
   });
 }

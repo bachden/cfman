@@ -571,6 +571,22 @@ tbody tr:hover td { background: #fbfcfb; }
 .script-version-item.active .script-version-meta strong { color: var(--green); }
 .script-version-meta > span { max-width: 100%; overflow: hidden; color: var(--muted); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .script-version-latest-tag { flex: 0 0 auto; padding: 1px 7px; color: var(--green); background: var(--green-soft); border-radius: 20px; font-size: 8px; font-weight: 750; text-transform: uppercase; letter-spacing: .03em; }
+.script-version-pending-tag { color: #724614; background: var(--amber-soft); }
+.script-version-rejected-tag { color: #8d4234; background: var(--red-soft); }
+.script-review-note { padding: 10px 12px; display: flex; align-items: flex-start; gap: 8px; color: #465249; background: #f3f6f4; border: 1px solid var(--line); border-radius: 4px; font-size: 11px; line-height: 1.5; }
+.script-review-note > svg { flex: 0 0 auto; margin-top: 1px; }
+.script-review-note > p, .script-review-note > div:not(.script-review-actions) { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.script-review-note p { margin: 0; }
+.script-review-note ul { margin: 5px 0 0; padding-left: 16px; }
+.script-review-note ins { text-decoration: none; font-weight: 700; }
+.script-review-pending { color: #724614; background: var(--amber-soft); border-color: #edcf9c; }
+.script-review-rejected { color: #8d4234; background: var(--red-soft); border-color: #efc9c4; }
+.script-review-actions { flex: 0 0 auto; display: flex; gap: 7px; }
+.script-review-diff { display: grid; gap: 7px; }
+.script-review-diff .field-label { font-size: 11px; font-weight: 700; }
+.script-review-queue { margin-bottom: 14px; }
+.script-review-queue > header { padding: 10px 16px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.script-review-queue > header span { padding: 1px 7px; color: #724614; background: var(--amber-soft); border-radius: 20px; font-size: 10px; font-weight: 700; }
 .script-editor { min-height: 260px; overflow: hidden; border: 1px solid #26382f; border-radius: 5px; background: #1e1e1e; }
 .script-editor-encoding-note { border-top: 1px solid #edcf9c; font-weight: 500; }
 .script-editor-hint { margin-right: auto; color: var(--muted); font-size: 9px; }

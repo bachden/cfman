@@ -13,6 +13,7 @@ import {
   statPath,
   writeFileInline
 } from "../storage/operations.js";
+import { latestApprovedVersionJoin } from "../script-review.js";
 import { activeEnrollmentPlatformJoin, latestEnrollmentJoin, onboardingStatusExpression } from "../../routes/tunnels.js";
 
 export type AutomationContextOptions = {
@@ -172,12 +173,12 @@ export const AUTOMATION_CONTEXT_METHODS: AutomationContextMethodDoc[] = [
   {
     name: "listScripts",
     declaration: "listScripts(filter?: { search?: string; platform?: CfmanPlatform; limit?: number }): Promise<{ scripts: CfmanScript[]; count: number }>",
-    description: "Saved scripts with the id of their latest version."
+    description: "Saved scripts with the id of their latest approved version, which is null when none was approved yet. Archived scripts are left out."
   },
   {
     name: "getScript",
     declaration: "getScript(script: string): Promise<{ script: CfmanScript & { arguments: CfmanScriptArgument[] } }>",
-    description: "One saved script, addressed by id or name, including the arguments declared on its latest version."
+    description: "One saved script, addressed by id or name, including the arguments declared on its latest approved version. latestVersionId is null when none was approved yet, and an archived script is not found."
   },
   {
     name: "executeScript",
@@ -613,7 +614,7 @@ export function createAutomationContext(options: AutomationContextOptions) {
         limit: z.number().int().min(1).max(200).default(100)
       }).parse(input ?? {});
       const values: unknown[] = [];
-      const conditions: string[] = ["TRUE"];
+      const conditions: string[] = ["s.archived_at IS NULL"];
       if (query.search) { values.push(`%${query.search}%`); conditions.push(`(s.name ILIKE $${values.length} OR s.description ILIKE $${values.length})`); }
       if (query.platform) { values.push(query.platform); conditions.push(`s.platform = $${values.length}`); }
       values.push(query.limit);
@@ -622,10 +623,7 @@ export function createAutomationContext(options: AutomationContextOptions) {
                 s.default_timeout_ms AS "defaultTimeoutMs",
                 latest.id AS "latestVersionId", latest.version AS "latestVersion"
            FROM managed_scripts s
-           LEFT JOIN LATERAL (
-             SELECT v.id, v.version FROM managed_script_versions v
-              WHERE v.script_id = s.id ORDER BY v.version DESC LIMIT 1
-           ) latest ON TRUE
+           ${latestApprovedVersionJoin("v.id, v.version")}
           WHERE ${conditions.join(" AND ")}
           ORDER BY s.name
           LIMIT $${values.length}`,
@@ -643,11 +641,8 @@ export function createAutomationContext(options: AutomationContextOptions) {
                 latest.id AS "latestVersionId", latest.version AS "latestVersion",
                 latest.arguments AS "arguments"
            FROM managed_scripts s
-           LEFT JOIN LATERAL (
-             SELECT v.id, v.version, v.arguments FROM managed_script_versions v
-              WHERE v.script_id = s.id ORDER BY v.version DESC LIMIT 1
-           ) latest ON TRUE
-          WHERE ($1::boolean AND s.id = $2::uuid) OR lower(s.name) = lower($3)
+           ${latestApprovedVersionJoin("v.id, v.version, v.arguments")}
+          WHERE s.archived_at IS NULL AND (($1::boolean AND s.id = $2::uuid) OR lower(s.name) = lower($3))
           LIMIT 2`,
         [uuidPattern.test(value), uuidPattern.test(value) ? value : null, value]
       );

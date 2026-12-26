@@ -353,11 +353,41 @@ export type ManagedScriptSummary = {
   language: "powershell" | "bash" | "sh";
   description: string;
   defaultTimeoutMs: number;
+  // The newest approved version: what automation and bulk runs use.
   latestVersion: number | null;
   latestVersionId: string | null;
   versionCount: number;
+  pendingVersionCount: number;
+  pendingRequestCount: number;
+  createdById: string | null;
+  archivedAt: string | null;
   executionStats: ExecutionStats;
   updatedAt: string;
+  createdAt: string;
+};
+
+export type ReviewStatus = "pending" | "approved" | "rejected";
+
+export type ScriptChangeRequest = {
+  id: string;
+  kind: "update" | "archive";
+  changes: Partial<Pick<ManagedScriptSummary, "name" | "language" | "description" | "defaultTimeoutMs">>;
+  status: ReviewStatus;
+  createdAt: string;
+  requestedBy: string | null;
+  reviewNote: string;
+  reviewedAt: string | null;
+  reviewedBy: string | null;
+};
+
+export type ScriptReviewItem = {
+  id: string;
+  scriptId: string;
+  scriptName: string;
+  platform: "windows" | "unix";
+  kind: "version" | "update" | "archive";
+  version: number | null;
+  requestedBy: string | null;
   createdAt: string;
 };
 
@@ -381,17 +411,25 @@ export const emptyExecutionStats: ExecutionStats = {
   running: 0
 };
 
+export type ManagedScriptVersion = {
+  id: string;
+  version: number;
+  content: string;
+  // Argument definitions are pinned to the version, not the script: an
+  // immutable version keeps the arguments its runs were prepared against.
+  arguments: ScriptArgument[];
+  createdAt: string;
+  createdBy: string | null;
+  createdById: string | null;
+  reviewStatus: ReviewStatus;
+  reviewNote: string;
+  reviewedAt: string | null;
+  reviewedBy: string | null;
+};
+
 export type ManagedScript = ManagedScriptSummary & {
-  versions: Array<{
-    id: string;
-    version: number;
-    content: string;
-    // Argument definitions are pinned to the version, not the script: an
-    // immutable version keeps the arguments its runs were prepared against.
-    arguments: ScriptArgument[];
-    createdAt: string;
-    createdBy: string | null;
-  }>;
+  versions: ManagedScriptVersion[];
+  requests: ScriptChangeRequest[];
 };
 
 export type BulkScriptRun = {

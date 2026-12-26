@@ -1896,7 +1896,7 @@ test("groups a bulk script execution and exposes per-tunnel detail", async () =>
   }
 });
 
-test("deletes a saved script and all related execution history", async () => {
+test("archives a saved script and keeps its execution history", async () => {
   const created = await app.inject({
     method: "POST",
     url: "/api/scripts",
@@ -1923,16 +1923,14 @@ test("deletes a saved script and all related execution history", async () => {
 
   const deleted = await app.inject({ method: "DELETE", url: `/api/scripts/${scriptId}`, headers: { cookie: sessionCookie } });
   assert.equal(deleted.statusCode, 200, deleted.body);
-  assert.deepEqual(deleted.json(), {
-    success: true,
-    scriptId,
-    scriptName: "Disposable script",
-    deletedExecutionCount: 1
-  });
-  assert.equal((await pool.query("SELECT 1 FROM managed_scripts WHERE id = $1", [scriptId])).rowCount, 0);
-  assert.equal((await pool.query("SELECT 1 FROM tunnel_command_executions WHERE id = $1", [execution.rows[0].id])).rowCount, 0);
-  const audit = await pool.query("SELECT details FROM audit_logs WHERE action = 'script.deleted' AND entity_id = $1", [scriptId]);
-  assert.equal(audit.rows[0].details.deletedExecutionCount, 1);
+  assert.deepEqual(deleted.json(), { success: true, scriptId, scriptName: "Disposable script", archived: true, pendingReview: false });
+  assert.equal((await pool.query("SELECT 1 FROM tunnel_command_executions WHERE id = $1 AND script_version_id = $2", [execution.rows[0].id, versionId])).rowCount, 1);
+  const names = async (archived: boolean) => ((await app.inject({ method: "GET", url: `/api/scripts?archived=${archived}`, headers: { cookie: sessionCookie } })).json().scripts as Array<{ name: string }>).map((script) => script.name);
+  assert.ok(!(await names(false)).includes("Disposable script"));
+  assert.deepEqual(await names(true), ["Disposable script"]);
+  const run = await app.inject({ method: "POST", url: `/api/tunnels/${tunnelId}/commands/execute`, headers: { cookie: sessionCookie }, payload: { scriptVersionId: versionId } });
+  assert.equal(run.statusCode, 409, run.body);
+  assert.match(run.json().error, /archived/);
 });
 
 test("rejects a second command agent route for the same tunnel", async () => {

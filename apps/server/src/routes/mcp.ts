@@ -193,7 +193,7 @@ function createMcpServer(app: FastifyInstance, token: string): McpServer {
   const server = new McpServer(
     { name: "cfman", version: "0.1.0" },
     {
-      instructions: "CFMan MCP exposes the same operations as the web UI, limited to what the user the bearer token belongs to may do: staff reach only the tunnels they were given, the script library, and the file store, and any other tool answers that only an administrator can do it. Use read tools before mutating tools. Tunnel deletion still requires preflight checks and, when needed, the exact display name confirmation. MCP bearer tokens are credentials; never include them in logs or tool arguments.",
+      instructions: "CFMan MCP exposes the same operations as the web UI, limited to what the user the bearer token belongs to may do: staff reach only the tunnels they were given, the script library, and the file store, and any other tool answers that only an administrator can do it. What staff change in the script library waits for an administrator, who approves it in the web UI; no tool can approve it. Use read tools before mutating tools. Tunnel deletion still requires preflight checks and, when needed, the exact display name confirmation. MCP bearer tokens are credentials; never include them in logs or tool arguments.",
       capabilities: { logging: {} }
     }
   );
@@ -270,18 +270,19 @@ function createMcpServer(app: FastifyInstance, token: string): McpServer {
     tunnelId: z.string().uuid(),
     limit: z.number().int().min(1).max(50).default(10)
   }, (args) => callApi(app, token, "GET", `/api/tunnels/${args.tunnelId}/upgrades?limit=${args.limit}`));
-  registerApiTool(server, app, token, "cfman_list_scripts", "List saved scripts with pagination, execution statistics, and optional platform and case-insensitive name filters.", {
+  registerApiTool(server, app, token, "cfman_list_scripts", "List saved scripts with pagination, execution statistics, and optional platform and case-insensitive name filters. latestVersion and latestVersionId are the newest approved version, null when none was approved yet; pendingVersionCount says how many wait for an administrator.", {
     ...mcpNameFilterFields,
     platform: z.enum(["windows", "unix"]).optional(),
+    archived: z.boolean().default(false).describe("true lists the archived scripts instead"),
     page: z.number().int().min(1).default(1),
     pageSize: z.number().int().min(5).max(100).default(50)
   }, (args) => {
-    const params = new URLSearchParams({ page: String(args.page), pageSize: String(args.pageSize) });
+    const params = new URLSearchParams({ page: String(args.page), pageSize: String(args.pageSize), archived: String(args.archived) });
     setNameFilterParams(params, args);
     if (args.platform) params.set("platform", args.platform);
     return callApi(app, token, "GET", `/api/scripts?${params}`);
   });
-  registerApiTool(server, app, token, "cfman_get_script", "Read a saved script and all immutable versions including source content.", {
+  registerApiTool(server, app, token, "cfman_get_script", "Read a saved script and all immutable versions including source content, each with its reviewStatus (pending, approved, or rejected) and reviewNote, plus the last request to change or archive the script.", {
     scriptId: z.string().uuid()
   }, (args) => callApi(app, token, "GET", `/api/scripts/${args.scriptId}`));
   registerApiTool(server, app, token, "cfman_get_script_execution_history", "Read paginated executions anchored to a saved script and optionally one immutable version. Results include tunnel, enrollment, execution, script-version, output, status, and timing identifiers.", {
@@ -507,7 +508,7 @@ function createMcpServer(app: FastifyInstance, token: string): McpServer {
   registerApiTool(server, app, token, "cfman_retry_ssh", "Retry browser SSH provisioning for a tunnel that already has an ssh:// ingress route (add one via cfman_update_tunnel_connectivity first if it doesn't).", {
     tunnelId: z.string().uuid()
   }, (args) => callApi(app, token, "POST", `/api/tunnels/${args.tunnelId}/ssh/retry`));
-  registerApiTool(server, app, token, "cfman_execute_script", "Schedule a saved script version on the tunnel's command agent. Returns a stable execution/task identifier and scheduled status; poll execution history or logs for running and terminal results. On Windows targets, non-ASCII output (accented characters, box-drawing, emoji) may render as '?' due to a PowerShell 5.1 console-encoding limitation in headless execution; prefer plain ASCII in Write-Output text when exact rendering matters.", {
+  registerApiTool(server, app, token, "cfman_execute_script", "Schedule a saved script version on the tunnel's command agent. The version has to be approved, except that its own author can try a pending one. Returns a stable execution/task identifier and scheduled status; poll execution history or logs for running and terminal results. On Windows targets, non-ASCII output (accented characters, box-drawing, emoji) may render as '?' due to a PowerShell 5.1 console-encoding limitation in headless execution; prefer plain ASCII in Write-Output text when exact rendering matters.", {
     tunnelId: z.string().uuid(),
     scriptVersionId: z.string().uuid(),
     argumentBindings: argumentBindingsSchema.optional().describe("Per-declared-argument mapping, keyed by argument name: { type: 'custom', value } for a literal value, or { type: 'variable', variable } to bind to one of the tunnel's resolved environment variables (see cfman_resolve_execution_variables). Arguments with no binding use their own declared default value."),
@@ -535,7 +536,7 @@ function createMcpServer(app: FastifyInstance, token: string): McpServer {
     const { tunnelId, ...body } = args;
     return callApi(app, token, "POST", `/api/tunnels/${tunnelId}/execution-variables/resolve`, body);
   });
-  registerApiTool(server, app, token, "cfman_save_inline_execution_as_script", "Save the exact source snapshot from an inline execution as version 1 of a reusable script, carrying over any ad hoc arguments that execution declared. Repeated calls return the same script and version identifiers.", {
+  registerApiTool(server, app, token, "cfman_save_inline_execution_as_script", "Save the exact source snapshot from an inline execution as version 1 of a reusable script, carrying over any ad hoc arguments that execution declared. Saved by staff, it is pending until an administrator approves it. Repeated calls return the same script and version identifiers.", {
     tunnelId: z.string().uuid(),
     executionId: z.string().uuid(),
     name: z.string().trim().min(1).max(120).optional().describe("Optional replacement for the inline execution name")
@@ -551,7 +552,7 @@ function createMcpServer(app: FastifyInstance, token: string): McpServer {
     const { tunnelId, ...body } = args;
     return callApi(app, token, "DELETE", `/api/tunnels/${tunnelId}`, body);
   });
-  registerApiTool(server, app, token, "cfman_create_script", "Create a reusable Windows or Unix script with immutable version 1. The argument definitions are recorded on version 1. Reference declared arguments in the script body as $NAME (a plain script variable), never $env:NAME - argument values are injected as script-scoped variables, not OS/process environment variables.", {
+  registerApiTool(server, app, token, "cfman_create_script", "Create a reusable Windows or Unix script with immutable version 1. Created by staff, the version is pending until an administrator approves it. The argument definitions are recorded on version 1. Reference declared arguments in the script body as $NAME (a plain script variable), never $env:NAME - argument values are injected as script-scoped variables, not OS/process environment variables.", {
     name: z.string().min(1),
     platform: z.enum(["windows", "unix"]),
     language: z.enum(["powershell", "bash", "sh"]),
@@ -560,7 +561,7 @@ function createMcpServer(app: FastifyInstance, token: string): McpServer {
     arguments: scriptArgumentsSchema.optional(),
     content: z.string().min(1).describe(tunnelScriptFileStoreDescription)
   }, (args) => withEncodingWarning(callApi(app, token, "POST", "/api/scripts", args), args.content));
-  registerApiTool(server, app, token, "cfman_update_script", "Update saved script metadata without changing its immutable versions. Argument definitions belong to a version, so change them with cfman_create_script_version.", {
+  registerApiTool(server, app, token, "cfman_update_script", "Update saved script metadata without changing its immutable versions. When staff change a script that is in use, this files a request for an administrator (pendingReview: true) and changes nothing yet. Argument definitions belong to a version, so change them with cfman_create_script_version.", {
     scriptId: z.string().uuid(),
     name: z.string().min(1).optional(),
     language: z.enum(["powershell", "bash", "sh"]).optional(),
@@ -570,7 +571,7 @@ function createMcpServer(app: FastifyInstance, token: string): McpServer {
     const { scriptId, ...body } = args;
     return callApi(app, token, "PATCH", `/api/scripts/${scriptId}`, body);
   });
-  registerApiTool(server, app, token, "cfman_bulk_execute_script", "Schedule a named, described bulk execution of one saved script version concurrently across selected tunnels or all tunnels matching name/tenant/tunnel/enrollment filters. Each per-tunnel execution starts as scheduled and can be polled or cancelled independently. Each run is an independent, immutable record; running again with the same name does not edit or version the earlier run. On Windows targets, non-ASCII output (accented characters, box-drawing, emoji) may render as '?' due to a PowerShell 5.1 console-encoding limitation in headless execution; prefer plain ASCII in Write-Output text when exact rendering matters.", {
+  registerApiTool(server, app, token, "cfman_bulk_execute_script", "Schedule a named, described bulk execution of one approved script version concurrently across selected tunnels or all tunnels matching name/tenant/tunnel/enrollment filters. Each per-tunnel execution starts as scheduled and can be polled or cancelled independently. Each run is an independent, immutable record; running again with the same name does not edit or version the earlier run. On Windows targets, non-ASCII output (accented characters, box-drawing, emoji) may render as '?' due to a PowerShell 5.1 console-encoding limitation in headless execution; prefer plain ASCII in Write-Output text when exact rendering matters.", {
     scriptId: z.string().uuid(),
     scriptVersionId: z.string().uuid(),
     name: z.string().trim().min(1).max(120),
@@ -591,10 +592,13 @@ function createMcpServer(app: FastifyInstance, token: string): McpServer {
     const { scriptId, ...body } = args;
     return callApi(app, token, "POST", `/api/scripts/${scriptId}/bulk-execute`, body);
   });
-  registerApiTool(server, app, token, "cfman_delete_script", "Permanently delete a saved script, all of its versions, and every related execution history record.", {
+  registerApiTool(server, app, token, "cfman_delete_script", "Archive a saved script: it leaves the library and can no longer run, while its versions and execution history stay. When staff do this to a script that is in use, it files a request for an administrator (pendingReview: true). cfman_restore_script undoes it.", {
     scriptId: z.string().uuid()
   }, (args) => callApi(app, token, "DELETE", `/api/scripts/${args.scriptId}`));
-  registerApiTool(server, app, token, "cfman_create_script_version", "Append a new immutable version to a saved script, carrying the argument definitions that version declares. Omitting arguments creates a version with none, so pass the current list when only the content changes. Reference declared arguments in the script body as $NAME (a plain script variable), never $env:NAME - argument values are injected as script-scoped variables, not OS/process environment variables.", {
+  registerApiTool(server, app, token, "cfman_restore_script", "Bring an archived script back into the library. Refused while another script on the same platform has its name.", {
+    scriptId: z.string().uuid()
+  }, (args) => callApi(app, token, "POST", `/api/scripts/${args.scriptId}/restore`));
+  registerApiTool(server, app, token, "cfman_create_script_version", "Append a new immutable version to a saved script, carrying the argument definitions that version declares. Added by staff, it is pending, and the last approved version stays in use until an administrator approves it. Omitting arguments creates a version with none, so pass the current list when only the content changes. Reference declared arguments in the script body as $NAME (a plain script variable), never $env:NAME - argument values are injected as script-scoped variables, not OS/process environment variables.", {
     scriptId: z.string().uuid(),
     content: z.string().min(1).describe(tunnelScriptFileStoreDescription),
     arguments: scriptArgumentsSchema.optional()

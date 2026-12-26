@@ -132,13 +132,11 @@ test("staff cannot add, remove, enroll, or reconfigure even a tunnel they were g
   assert.deepEqual(Object.keys(settings).sort(), ["branding", "configured", "executionVariables", "fileStorage", "mcp", "publicBaseUrl"]);
 });
 
-test("staff manage every script, but run and see it only on the tunnels they were given", async () => {
+test("staff run and see a script only on the tunnels they were given", async () => {
   const definition = { name: "Uptime", platform: "unix", language: "bash", content: "uptime" };
   const created = await call("root", "POST", "/api/scripts", definition);
   assert.equal(created.statusCode, 201, created.body);
   const { id, versionId } = created.json();
-  assert.equal((await call("sam", "PATCH", `/api/scripts/${id}`, { description: "by sam" })).statusCode, 200);
-  assert.equal((await call("sam", "POST", `/api/scripts/${id}/versions`, { content: "uptime -p" })).statusCode, 201);
 
   // Nothing is enrolled, so every target is recorded as never run.
   const bulk = (as: string, tunnelIds: string[]) => call(as, "POST", `/api/scripts/${id}/bulk-execute`, { scriptVersionId: versionId, name: `by ${as}`, tunnelIds });
@@ -187,9 +185,88 @@ test("staff manage every script, but run and see it only on the tunnels they wer
   assert.equal((await save(sharedTunnel)).statusCode, 201);
   assert.equal((await save(hiddenTunnel)).statusCode, 404);
 
-  assert.equal((await call("sam", "DELETE", `/api/scripts/${id}`)).statusCode, 200);
-  assert.equal((await call("sam", "POST", "/api/scripts", definition)).statusCode, 201);
   assert.equal((await app.inject({ method: "GET", url: "/api/scripts", headers: { host } })).statusCode, 401);
+});
+
+test("what staff change in the script library waits for an administrator", async () => {
+  const definition = { name: "Cleanup", platform: "unix", language: "bash", content: "echo one" };
+  const { id, versionId } = (await call("root", "POST", "/api/scripts", definition)).json();
+  const read = async () => (await call("sam", "GET", `/api/scripts/${id}`)).json().script;
+  const review = (as: string, path: string, decision: string, note = "") => call(as, "POST", `/api/scripts/${id}/${path}/review`, { decision, note });
+  const bulk = (as: string, scriptVersionId: string) => call(as, "POST", `/api/scripts/${id}/bulk-execute`, { scriptVersionId, name: "run", tunnelIds: [sharedTunnel] });
+  const { createAutomationContext } = await import("../src/lib/automation/context.js");
+  const automationGet = (reference: string) => createAutomationContext({ requestedBy: null, automationRunId: null, deadlineAt: Date.now() + 10_000 }).call("getScript", [reference]);
+  const automationSees = async () => (await automationGet("Cleanup")) as { script: { latestVersionId: string | null } };
+
+  const submitted = await call("sam", "POST", `/api/scripts/${id}/versions`, { content: "echo two" });
+  assert.equal(submitted.json().reviewStatus, "pending");
+  const pendingId = submitted.json().versionId as string;
+  assert.equal((await read()).latestVersionId, versionId, "the approved version stays in use");
+  assert.equal((await automationSees()).script.latestVersionId, versionId);
+  for (const as of ["sam", "root"]) assert.equal((await bulk(as, pendingId)).statusCode, 409, `bulk by ${as}`);
+
+  // The enrollment is checked before the version, so there has to be one.
+  await pool.query("INSERT INTO enrollments(tunnel_id, token_hash, platform, status, expires_at) VALUES ($1, 'review-test', 'linux', 'installed', now())", [sharedTunnel]);
+  const run = async (as: string) => (await call(as, "POST", `/api/tunnels/${sharedTunnel}/commands/execute`, { scriptVersionId: pendingId })).json().error as string;
+  assert.match(await run("root"), /not approved/);
+  assert.match(await run("sam"), /No command agent/);
+  const { executeScriptOnTunnel } = await import("../src/lib/script-execution.js");
+  await assert.rejects(executeScriptOnTunnel({ tunnelId: sharedTunnel, scriptVersionId: pendingId, requestedBy: ids.sam!, requestedVia: "automation" }), /not approved/);
+  await pool.query("DELETE FROM enrollments WHERE token_hash = 'review-test'");
+
+  assert.equal((await review("sam", `versions/${pendingId}`, "approve")).statusCode, 403);
+  assert.equal((await call("root", "PATCH", "/api/settings/mcp", { enabled: true })).statusCode, 200);
+  const token = await issueToken("alice", "reviewer");
+  assert.equal((await token.use("POST", `/api/scripts/${id}/versions/${pendingId}/review`, { decision: "approve" })).statusCode, 401, "no token may approve");
+  assert.equal((await token.use("GET", "/api/scripts/reviews")).json().reviews.length, 2, "with the inline run saved earlier");
+  assert.equal((await call("sam", "GET", "/api/scripts/reviews")).statusCode, 403);
+  assert.equal((await review("alice", `versions/${pendingId}`, "reject")).statusCode, 400, "a rejection needs a reason");
+  assert.equal((await review("alice", `versions/${pendingId}`, "approve")).statusCode, 200);
+  assert.equal((await review("alice", `versions/${pendingId}`, "reject", "late")).statusCode, 409);
+  assert.equal((await automationSees()).script.latestVersionId, pendingId);
+  assert.equal((await bulk("sam", pendingId)).statusCode, 202);
+
+  const older = (await call("sam", "POST", `/api/scripts/${id}/versions`, { content: "echo three" })).json().versionId;
+  assert.equal((await call("alice", "POST", `/api/scripts/${id}/versions`, { content: "echo four" })).json().reviewStatus, "approved");
+  assert.equal((await review("alice", `versions/${older}`, "approve")).statusCode, 409, "a newer version is in use");
+  assert.equal((await review("alice", `versions/${older}`, "reject", "superseded")).statusCode, 200);
+  assert.equal((await read()).versions.find((version: { id: string }) => version.id === older).reviewNote, "superseded");
+
+  // Details: an unchanged save asks for nothing, a second edit replaces the first.
+  const patch = (body: object) => call("sam", "PATCH", `/api/scripts/${id}`, body);
+  assert.equal((await patch({ name: "Cleanup" })).statusCode, 200);
+  const first = await patch({ name: "Wipe" });
+  assert.equal(first.statusCode, 202);
+  const second = await patch({ name: "Tidy" });
+  assert.equal((await review("alice", `requests/${first.json().requestId}`, "approve")).statusCode, 409);
+  assert.equal((await read()).name, "Cleanup");
+  assert.equal((await review("alice", `requests/${second.json().requestId}`, "approve")).statusCode, 200);
+  assert.equal((await read()).name, "Tidy");
+
+  const history = async () => Number((await pool.query("SELECT count(*) FROM tunnel_command_executions WHERE script_name = 'Cleanup'")).rows[0].count);
+  const before = await history();
+  assert.ok(before > 0);
+  const archive = await call("sam", "DELETE", `/api/scripts/${id}`);
+  assert.equal(archive.statusCode, 202);
+  assert.equal((await read()).archivedAt, null);
+  assert.equal((await review("alice", `requests/${archive.json().requestId}`, "approve")).statusCode, 200);
+  assert.notEqual((await read()).archivedAt, null);
+  assert.equal(await history(), before);
+  await assert.rejects(async () => automationGet(id), /No script matches/);
+  assert.equal((await bulk("root", pendingId)).statusCode, 409);
+  assert.equal((await call("root", "POST", `/api/scripts/${id}/versions`, { content: "echo five" })).statusCode, 409);
+
+  // The name is free again, until the archived script wants it back.
+  const own = await call("sam", "POST", "/api/scripts", { ...definition, name: "Tidy" });
+  assert.equal(own.statusCode, 201, own.body);
+  assert.equal((await call("sam", "GET", "/api/scripts?name=Tidy")).json().scripts[0].latestVersionId, null);
+  assert.equal((await call("sam", "POST", `/api/scripts/${id}/restore`)).statusCode, 403);
+  assert.equal((await call("alice", "POST", `/api/scripts/${id}/restore`)).statusCode, 409);
+  // Nothing in it was approved, so its author needs nobody to change or drop it.
+  assert.equal((await call("sam", "PATCH", `/api/scripts/${own.json().id}`, { description: "mine" })).statusCode, 200);
+  assert.equal((await call("sam", "DELETE", `/api/scripts/${own.json().id}`)).statusCode, 200);
+  assert.equal((await call("alice", "POST", `/api/scripts/${id}/restore`)).statusCode, 200);
+  assert.equal((await read()).archivedAt, null);
 });
 
 test("the file store is open to staff like to anyone else", async () => {

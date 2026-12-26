@@ -9,6 +9,7 @@ import { CloudflareClient } from "../lib/cloudflare.js";
 import { cloudflaredVersionNumber } from "../lib/cloudflared-release.js";
 import { describeComponents } from "../lib/component-upgrades.js";
 import { pool, withTransaction } from "../lib/database.js";
+import { initialReview } from "../lib/script-review.js";
 import { appendTunnelAccess, canReachTunnel } from "../lib/staff-access.js";
 import { appendNameFilter, nameFilterFields, validateNameFilter } from "../lib/name-filter.js";
 import { decryptSecret, encryptSecret } from "../lib/security.js";
@@ -1664,6 +1665,7 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
       executionId: z.string().uuid()
     }).parse(request.params);
     const body = saveInlineExecutionSchema.parse(request.body ?? {});
+    const review = initialReview(request.authUser!);
     const saved = await withTransaction(async (client) => {
       const executionResult = await client.query(
         `SELECT id, script_type, script_name, script_platform, script_language, script,
@@ -1696,10 +1698,10 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
         [name, execution.script_platform, execution.script_language, `Saved from inline execution ${executionId}`, request.authUser!.id]
       );
       const version = await client.query(
-        `INSERT INTO managed_script_versions(script_id, version, content, arguments, created_by)
-         VALUES ($1, 1, $2, $3, $4)
+        `INSERT INTO managed_script_versions(script_id, version, content, arguments, created_by, review_status, reviewed_by, reviewed_at)
+         VALUES ($1, 1, $2, $3, $4, $5, $6, $7)
          RETURNING id, version`,
-        [script.rows[0].id, execution.script, JSON.stringify(execution.inline_arguments), request.authUser!.id]
+        [script.rows[0].id, execution.script, JSON.stringify(execution.inline_arguments), request.authUser!.id, review.status, review.reviewedBy, review.reviewedAt]
       );
       await client.query(
         `UPDATE tunnel_command_executions
@@ -1713,13 +1715,14 @@ export async function tunnelRoutes(app: FastifyInstance): Promise<void> {
         action: "tunnel.inline_execution_saved",
         entityType: "tunnel_command_execution",
         entityId: executionId,
-        details: { tunnelId, scriptId: script.rows[0].id, scriptVersionId: version.rows[0].id, name }
+        details: { tunnelId, scriptId: script.rows[0].id, scriptVersionId: version.rows[0].id, name, reviewStatus: review.status }
       }, client);
       return {
         executionId,
         scriptId: script.rows[0].id as string,
         versionId: version.rows[0].id as string,
         version: version.rows[0].version as number,
+        reviewStatus: review.status,
         alreadySaved: false
       };
     });
