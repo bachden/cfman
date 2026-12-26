@@ -6,6 +6,8 @@ import { withTransaction } from "../lib/database.js";
 import { encryptSecret } from "../lib/security.js";
 import { discoverProvider, finishSsoSignIn, getSsoSettings, normalizeIssuerUrl, ROLE_SOURCES, SsoError, ssoRedirectUri, startSsoSignIn } from "../lib/sso.js";
 
+// A page of the web app: it closes the window Keycloak was opened in.
+const DONE_PATH = "/sso/done";
 const ATTEMPT_COOKIE = "cfman_sso";
 // Lax, unlike the session cookie: it has to come along when Keycloak sends the
 // browser back.
@@ -40,8 +42,11 @@ async function settingsResponse() {
 export async function ssoRoutes(app: FastifyInstance): Promise<void> {
   const limited = { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } };
 
-  // Read by the sign-in page, so it says nothing else.
-  app.get("/api/auth/sso", async () => ({ enabled: (await getSsoSettings()).enabled }));
+  // Read by the sign-in page, so it says only that and where people will be sent.
+  app.get("/api/auth/sso", async () => {
+    const { enabled, issuerUrl } = await getSsoSettings();
+    return { enabled, host: enabled ? new URL(issuerUrl).host : null };
+  });
 
   app.get("/api/auth/sso/start", limited, async (request, reply) => {
     try {
@@ -50,7 +55,7 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
     } catch (error) {
       if (!(error instanceof SsoError)) throw error;
       request.log.warn({ reason: error.message }, "Unable to start an SSO sign-in");
-      return reply.redirect(`/?sso_error=${error.code}`);
+      return reply.redirect(`${DONE_PATH}?error=${error.code}`);
     }
   });
 
@@ -62,14 +67,14 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
       const userId = await finishSsoSignIn({ ...query, cookie: request.cookies[ATTEMPT_COOKIE], ip: request.ip });
       await createSession(userId, request, reply);
       await writeAudit({ actorUserId: userId, action: "auth.login", entityType: "user", entityId: userId, details: { via: "keycloak" }, ipAddress: request.ip });
-      return reply.redirect("/");
+      return reply.redirect(DONE_PATH);
     } catch (error) {
       if (!(error instanceof SsoError)) throw error;
       // Anybody can request this address, so what did not begin here is not worth a record.
       if (error.code !== "expired" && error.code !== "cancelled") {
         await writeAudit({ action: "auth.login_failed", entityType: "user", ...(error.username ? { entityId: error.username } : {}), details: { via: "keycloak", reason: error.message }, ipAddress: request.ip });
       }
-      return reply.redirect(`/?sso_error=${error.code}`);
+      return reply.redirect(`${DONE_PATH}?error=${error.code}`);
     }
   });
 

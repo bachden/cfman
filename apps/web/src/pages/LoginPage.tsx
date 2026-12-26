@@ -1,8 +1,9 @@
-import { CloudCog, Eye, EyeOff, LockKeyhole, ShieldCheck, UserRound } from "lucide-react";
+import { CloudCog, ExternalLink, Eye, EyeOff, LockKeyhole, ShieldCheck, UserRound } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError, api } from "../api";
 import { FieldHelp } from "../components/FieldHelp";
+import { openSsoWindow } from "../sso-window";
 import type { User } from "../types";
 
 // Why the server sent the browser back here instead of signing it in.
@@ -16,9 +17,11 @@ const SSO_ERRORS: Record<string, string> = {
   unavailable: "Unable to sign in with Keycloak. Try again, or ask the owner to check the audit log and the SSO settings."
 };
 
+const ssoError = (code: string) => SSO_ERRORS[code] ?? SSO_ERRORS.unavailable!;
+
 function ssoErrorFromUrl(): string {
   const code = new URLSearchParams(window.location.search).get("sso_error");
-  return code ? SSO_ERRORS[code] ?? SSO_ERRORS.unavailable! : "";
+  return code ? ssoError(code) : "";
 }
 
 export function LoginPage({ onLogin }: { onLogin: (user: User) => void }) {
@@ -30,11 +33,22 @@ export function LoginPage({ onLogin }: { onLogin: (user: User) => void }) {
   const [error, setError] = useState(ssoErrorFromUrl);
   const [submitting, setSubmitting] = useState(false);
 
-  const { data: sso } = useQuery({ queryKey: ["auth", "sso"], queryFn: () => api.get<{ enabled: boolean }>("/api/auth/sso") });
+  const { data: sso } = useQuery({ queryKey: ["auth", "sso"], queryFn: () => api.get<{ enabled: boolean; host: string | null }>("/api/auth/sso") });
   // So that a reload does not show the same error again.
   useEffect(() => {
     if (new URLSearchParams(window.location.search).has("sso_error")) window.history.replaceState(null, "", window.location.pathname);
   }, []);
+
+  const stopWaiting = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopWaiting.current?.(), []);
+  const signInWithKeycloak = () => {
+    setError("");
+    stopWaiting.current?.();
+    stopWaiting.current = openSsoWindow((code) => {
+      if (code) { setError(ssoError(code)); return; }
+      api.get<{ user: User }>("/api/auth/me").then(({ user }) => onLogin(user), () => setError(ssoError("unavailable")));
+    });
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -73,7 +87,11 @@ export function LoginPage({ onLogin }: { onLogin: (user: User) => void }) {
           </>}
           <button className="button button-primary login-submit" type="submit" disabled={submitting}>{submitting ? "Signing in..." : "Sign in"}</button>
           {codeStep && <button className="button button-secondary" type="button" disabled={submitting} onClick={() => { setCodeStep(false); setCode(""); setPassword(""); setError(""); }}>Back</button>}
-          {!codeStep && sso?.enabled && <a className="button button-secondary login-submit" href="/api/auth/sso/start">Sign in with Keycloak</a>}
+          {!codeStep && sso?.enabled && <div className="login-sso">
+            <span className="login-divider">or</span>
+            <button className="button button-secondary login-submit" type="button" onClick={signInWithKeycloak}><ExternalLink size={15} />Sign in with Keycloak</button>
+            <p className="field-note">Opens <strong>{sso.host}</strong> in a new window. Enter your Keycloak password only there; the form above is for accounts created in cfman.</p>
+          </div>}
         </form>
         <div className="login-foot">Authorized personnel only</div>
       </div>

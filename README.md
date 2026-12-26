@@ -240,6 +240,7 @@ The owner sets it up under **Settings → SSO**, a tab nobody else sees:
 
 The tab can also map differently named roles, or read realm roles in place of client roles. Realm roles are shared by every application in the realm, so check who already has a role before mapping it.
 
+- **Sign in with Keycloak** opens Keycloak in a window of its own, which closes when it is done. If the browser blocks the window, the same happens in the tab. Passwords are entered where the account lives: Keycloak's only in Keycloak, and the form in cfman takes only users created in cfman.
 - A user is added at their first sign-in. Admin wins if they have both roles; with neither they cannot sign in. New staff reach no tunnel until some are chosen for them.
 - Their role can only be changed in Keycloak. It is read at each sign-in, and a change clears their tunnels, staff permissions, and email, like a change made in cfman.
 - Their password and two-factor authentication are Keycloak's too.

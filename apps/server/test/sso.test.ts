@@ -58,7 +58,7 @@ async function signIn(who: Person): Promise<{ session?: string; error?: string |
   const back = await call("GET", `/api/auth/sso/callback?code=good&state=${authorization.get("state")}`, cookie);
   assert.equal(back.statusCode, 302, back.body);
   const session = back.cookies.find((item) => item.name === "cfman_session");
-  return session ? { session: `cfman_session=${session.value}` } : { error: new URL(back.headers.location!, "http://x").searchParams.get("sso_error") };
+  return session ? { session: `cfman_session=${session.value}` } : { error: new URL(back.headers.location!, "http://x").searchParams.get("error") };
 }
 
 const me = async (session: string) => (await call("GET", "/api/auth/me", session)).json().user;
@@ -106,8 +106,8 @@ after(async () => {
 });
 
 test("SSO is off until the owner has set it up", async () => {
-  assert.deepEqual((await call("GET", "/api/auth/sso", "")).json(), { enabled: false });
-  assert.match((await call("GET", "/api/auth/sso/start", "")).headers.location!, /sso_error=disabled/);
+  assert.deepEqual((await call("GET", "/api/auth/sso", "")).json(), { enabled: false, host: null });
+  assert.match((await call("GET", "/api/auth/sso/start", "")).headers.location!, /^\/sso\/done\?error=disabled$/);
   assert.equal((await configure({ enabled: true })).statusCode, 400, "nothing is filled in");
   assert.equal((await configure({ adminRole: "staff" })).statusCode, 400, "one role cannot mean both");
   assert.equal((await configure({ issuerUrl: "http://127.0.0.1:1/realms/x", clientId: CLIENT, clientSecret: SECRET, enabled: true })).statusCode, 400, "nobody answers there");
@@ -117,6 +117,7 @@ test("SSO is off until the owner has set it up", async () => {
   assert.equal(saved.json().settings.issuerUrl, issuer);
   assert.equal(saved.json().settings.hasClientSecret, true);
   assert.ok(!saved.body.includes(SECRET));
+  assert.deepEqual((await call("GET", "/api/auth/sso", "")).json(), { enabled: true, host: new URL(issuer).host });
   const stored = JSON.stringify([(await pool.query("SELECT * FROM sso_settings")).rows, (await pool.query("SELECT details FROM audit_logs")).rows]);
   assert.ok(!stored.includes(SECRET), "stored encrypted and kept out of the audit log");
 });
@@ -199,11 +200,11 @@ test("a callback that was not started here, or tokens meant for somebody else, a
   const who = { sub: "s-mal", username: "mal", clientRoles: ["admin"] };
   const cookie = await begin();
   const refused = async (query: string, sent: string) => (await call("GET", `/api/auth/sso/callback?${query}`, sent)).headers.location;
-  assert.equal(await refused(`code=good&state=${authorization.get("state")}`, ""), "/?sso_error=expired");
-  assert.equal(await refused("code=good&state=other", cookie), "/?sso_error=expired");
-  assert.equal(await refused("code=good", cookie), "/?sso_error=expired");
-  assert.equal(await refused(`error=access_denied&state=${authorization.get("state")}`, cookie), "/?sso_error=cancelled");
-  assert.equal(await refused(`code=bad&state=${authorization.get("state")}`, cookie), "/?sso_error=unavailable");
+  assert.equal(await refused(`code=good&state=${authorization.get("state")}`, ""), "/sso/done?error=expired");
+  assert.equal(await refused("code=good&state=other", cookie), "/sso/done?error=expired");
+  assert.equal(await refused("code=good", cookie), "/sso/done?error=expired");
+  assert.equal(await refused(`error=access_denied&state=${authorization.get("state")}`, cookie), "/sso/done?error=cancelled");
+  assert.equal(await refused(`code=bad&state=${authorization.get("state")}`, cookie), "/sso/done?error=unavailable");
 
   for (const change of [{ nonce: "other" }, { key: otherKey }, { audience: "other" }, { azp: "other" }, { issuer: "http://other" }]) {
     tamper = change;

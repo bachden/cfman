@@ -4,6 +4,8 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { Toaster } from "sonner";
 import App from "./App";
+import { SsoDonePage } from "./pages/SsoDonePage";
+import { SSO_DONE_PATH } from "./sso-window";
 import "./styles.css";
 
 const queryClient = new QueryClient({
@@ -17,7 +19,7 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <App />
+        {window.location.pathname === SSO_DONE_PATH ? <SsoDonePage /> : <App />}
         <Toaster position="bottom-right" richColors closeButton />
       </BrowserRouter>
     </QueryClientProvider>
