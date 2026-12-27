@@ -211,7 +211,7 @@ With Operate access staff can map any variable that applies to a tunnel, global 
 
 This does not hide what a script prints, and a machine that receives the value has it: someone with Full access there can get to it.
 
-Every user can create MCP tokens for themselves. A token has the rights of its user, follows their role when it changes, and stops working when they are deleted or an admin resets their password. No token can manage users or create tokens.
+Every user can connect MCP clients for themselves, by signing in through the browser (OAuth) or with a token. Either way it has the rights of its user, follows their role when it changes, and stops working when they are deleted or an admin resets their password. Neither can manage users, create tokens, or approve another client. Where this document says MCP token, it means both.
 
 ### Two-factor authentication
 
@@ -367,7 +367,7 @@ If Cloudflare is still propagating a newly-created RDP hostname, the UI keeps re
 
 ## MCP server
 
-CFMan can expose its control-plane capabilities to AI agents over the MCP Streamable HTTP transport. As an owner or admin, turn it on in **Settings > MCP server**, then every user creates their own tokens in **My profile** (their name at the bottom of the sidebar). A token has a name and, optionally, an expiry, and is shown only once, when it is created; PostgreSQL stores only its SHA-256 hash.
+CFMan can expose its control-plane capabilities to AI agents over the MCP Streamable HTTP transport. As an owner or admin, turn it on in **Settings > MCP server**, then every user connects their own clients. **My profile** (their name at the bottom of the sidebar) lists what is connected and has the configuration for common clients.
 
 The endpoint follows the configured public base URL:
 
@@ -375,7 +375,33 @@ The endpoint follows the configured public base URL:
 https://cfman.example.com/mcp
 ```
 
-Configure an MCP client with the endpoint and bearer token. Client configuration formats vary, but a common HTTP configuration is:
+### Connecting through the browser (OAuth)
+
+Give the client only the endpoint:
+
+```json
+{
+  "mcpServers": {
+    "cfman": {
+      "type": "http",
+      "url": "https://cfman.example.com/mcp"
+    }
+  }
+}
+```
+
+The client opens cfman in the browser. You sign in as usual, with a password and two-factor code or through Keycloak, check which client is asking and where access goes, and allow it.
+
+- cfman is its own OAuth 2.1 authorization server. Clients find it from the endpoint, register themselves, and must use PKCE (S256).
+- The client gets an access token that lasts one hour and renews it by itself. A connection ends after 30 days without use, or when you disconnect it in **My profile**.
+- A client's name is its own claim. Allow only a client you just started connecting yourself.
+- The public base URL must be the address clients use. A proxy in front of cfman has to pass `/.well-known/`, `/oauth/`, `/api/oauth/`, and `/mcp`, and must not require a sign-in of its own there.
+- A client that runs in the cloud, such as a custom connector on claude.ai, must be able to reach cfman from the internet.
+- While the MCP server is off, or SSO for a Keycloak user, connections are refused but kept.
+
+### Connecting with a token
+
+For a client without a browser or without OAuth, create a token in **My profile**. It has a name and, optionally, an expiry, and is shown only once, when it is created; PostgreSQL stores only its SHA-256 hash. Client configuration formats vary, but a common HTTP configuration is:
 
 ```json
 {
@@ -391,6 +417,8 @@ Configure an MCP client with the endpoint and bearer token. Client configuration
 }
 ```
 
+### Tools
+
 The server exposes read and write tools for dashboard data, account pools, zones, tunnels, connectivity, route WAF policies, enrollments, logs, endpoint verification, RDP retries, the script library, saved and inline command execution, audit history, and public URL settings. Named inline scripts remain in tunnel execution history unless an operator or MCP client explicitly saves the exact execution snapshot as version 1 of a reusable library script. Tunnel and script-version execution histories are independently paginated and available through MCP with their tunnel, enrollment, script-version, and execution identifiers. These tools call the same internal API handlers as the web UI, so validation, Cloudflare side effects, deletion preflight checks, and audit logging remain consistent.
 
 Every tool result contains both human-readable JSON and `structuredContent`. The structured payload includes the original response under `data` and a `references` array containing every `id` and `*Id` found in the tool input or response. Agents can therefore carry exact account, zone, tunnel, publication, route, enrollment, script, version, and execution identifiers into subsequent calls without matching display names.
@@ -403,7 +431,7 @@ curl --fail-with-body -T ./report.pdf "https://cfman.example.com/api/public/uplo
 
 The URL accepts any number of files into that folder and its subfolders until it expires (one hour by default, 24 hours at most), and refuses to replace an existing file unless it was created with `overwrite`. The upload limit in **Settings** applies; Cloudflare also caps a proxied request body, at 100 MB on the Free and Pro plans. An upload URL stops working when the MCP token it was requested with expires or is deleted, and disabling the MCP server revokes every outstanding one.
 
-An MCP token can do whatever its user can, which for an owner or admin is full administrator access. Deleting a token invalidates it immediately, and disabling the MCP server rejects all MCP requests. Keep the token in a secret store or environment variable, never in source control or agent prompts that may be retained externally.
+An MCP token can do whatever its user can, which for an owner or admin is full administrator access. Deleting a token, or disconnecting a client, takes effect immediately, and disabling the MCP server rejects all MCP requests. Keep the token in a secret store or environment variable, never in source control or agent prompts that may be retained externally.
 
 ## Local control-plane tunnel
 

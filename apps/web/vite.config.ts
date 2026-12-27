@@ -23,6 +23,7 @@ export default defineConfig(({ mode }) => {
         "/e": apiTarget,
         "/d": apiTarget,
         "/mcp": apiTarget,
+        "/.well-known": apiTarget,
         "/health": apiTarget
       }
     },

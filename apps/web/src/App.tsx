@@ -9,6 +9,7 @@ import { CurrentUserContext } from "./components/CurrentUser";
 import { DrawerProvider } from "./components/DrawerProvider";
 import { AccountsPage } from "./pages/AccountsPage";
 import { AuditPage } from "./pages/AuditPage";
+import { ConnectClientPage } from "./pages/ConnectClientPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { LoginPage } from "./pages/LoginPage";
 import { ProfilePage } from "./pages/ProfilePage";
@@ -54,6 +55,7 @@ export default function App() {
   if (isLoading) return <div className="app-loading"><div className="brand-spinner" /><span>cfman</span></div>;
   if (isError || !data) return <LoginPage onLogin={(user) => queryClient.setQueryData(["auth", "me"], { user })} />;
   const updatePasswordState = () => queryClient.setQueryData<{ user: User }>(["auth", "me"], (current) => current ? { user: { ...current.user, mustChangePassword: false } } : current);
+  if (window.location.pathname === "/oauth/authorize") return <CurrentUserContext.Provider value={data.user}><ConnectClientPage /></CurrentUserContext.Provider>;
   const isAdmin = data.user.role !== "staff";
   return <CurrentUserContext.Provider value={data.user}><AppShell><DrawerProvider>{isAdmin && <PublicBaseUrlBanner />}{data.user.mustChangePassword && <button className="password-banner" onClick={() => navigate("/profile", { state: { changePassword: true } })}><AlertTriangle size={16} /><span>You are still using the password you were given.</span><strong>Change password</strong></button>}<Suspense fallback={<div className="app-loading"><div className="brand-spinner" /><span>Loading script editor...</span></div>}><Routes>{isAdmin && <><Route path="/" element={<DashboardPage />} /><Route path="/accounts" element={<AccountsPage />} /><Route path="/users" element={<UsersPage />} /><Route path="/audit" element={<AuditPage />} /><Route path="/settings" element={<SettingsPage />} /></>}{data.user.permissions.viewAutomation && <Route path="/automation" element={<AutomationPage />} />}<Route path="/tunnels" element={<TunnelsPage />} /><Route path="/scripts" element={<ScriptsPage />} /><Route path="/files" element={<FilesPage />} /><Route path="/profile" element={<ProfilePage onLogout={() => queryClient.removeQueries({ queryKey: ["auth", "me"] })} onPasswordChanged={updatePasswordState} />} /><Route path="*" element={<Navigate to={isAdmin ? "/" : "/tunnels"} replace />} /></Routes></Suspense></DrawerProvider></AppShell></CurrentUserContext.Provider>;
 }

@@ -145,7 +145,9 @@ export type SsoSettings = {
 export type McpToken = {
   id: string;
   name: string;
-  tokenHint: string;
+  /** Null for a connection made through OAuth. */
+  tokenHint: string | null;
+  oauth: boolean;
   expiresAt: string | null;
   lastUsedAt: string | null;
   createdAt: string;

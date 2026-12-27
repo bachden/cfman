@@ -9,13 +9,15 @@ type QueryExecutor = Pick<Pool | PoolClient, "query">;
 export type McpToken = {
   id: string;
   name: string;
-  tokenHint: string;
+  /** Null for a connection made through OAuth. */
+  tokenHint: string | null;
+  oauth: boolean;
   expiresAt: Date | null;
   lastUsedAt: Date | null;
   createdAt: Date;
 };
 
-const TOKEN_COLUMNS = `id, name, token_hint AS "tokenHint", expires_at AS "expiresAt", last_used_at AS "lastUsedAt", created_at AS "createdAt"`;
+const TOKEN_COLUMNS = `id, name, token_hint AS "tokenHint", oauth_client_id IS NOT NULL AS oauth, expires_at AS "expiresAt", last_used_at AS "lastUsedAt", created_at AS "createdAt"`;
 
 export async function isMcpEnabled(executor: QueryExecutor = pool): Promise<boolean> {
   const result = await executor.query("SELECT enabled FROM mcp_access WHERE singleton = true");
@@ -77,7 +79,8 @@ export async function authenticateMcpToken(token: string): Promise<{
        FROM mcp_tokens t
        JOIN users u ON u.id = t.user_id
        JOIN mcp_access m ON m.singleton = true AND m.enabled = true
-      WHERE t.token_hash = $1
+      WHERE (t.token_hash = $1
+             OR t.id = (SELECT o.mcp_token_id FROM mcp_oauth_tokens o WHERE o.token_hash = $1 AND o.kind = 'access' AND o.expires_at > now()))
         AND (t.expires_at IS NULL OR t.expires_at > now())
         AND ${SSO_USER_ALLOWED}`,
     [hashToken(token)]

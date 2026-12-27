@@ -210,7 +210,7 @@ function McpServerPanel({ mcp }: { mcp: AppSettings["mcp"] }) {
     </header>
     <div className="settings-form">
       <InlineField label="Endpoint"><div className="mcp-endpoint"><code>{mcp.endpoint}</code><CopyButton value={mcp.endpoint} /></div></InlineField>
-      <p className="field-note">Users create their own tokens in <Link to="/profile">My profile</Link>, and a token can do what its user can. Disabling the server rejects every MCP request and revokes outstanding upload URLs; tokens are kept.</p>
+      <p className="field-note">Clients that support OAuth need only this address and ask the user to sign in. For the others, users create tokens in <Link to="/profile">My profile</Link>. Either way a client can do what its user can. Disabling the server rejects every MCP request and revokes outstanding upload URLs; tokens and connections are kept.</p>
     </div>
   </>;
 }

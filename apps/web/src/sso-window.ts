@@ -4,6 +4,8 @@
 export const SSO_DONE_PATH = "/sso/done";
 
 const START_URL = "/api/auth/sso/start";
+// Where the tab was, for when the sign-in has to happen in it.
+const RETURN_KEY = "cfman-sso-return";
 const WIDTH = 480;
 const HEIGHT = 720;
 
@@ -17,6 +19,7 @@ export function openSsoWindow(onDone: (error: string | null) => void): () => voi
   const opened = window.open(START_URL, "cfman-sso", `popup,width=${WIDTH},height=${HEIGHT},left=${left},top=${top}`);
   if (!opened) {
     // Blocked by the browser: sign in in this tab, which SSO_DONE_PATH allows for.
+    sessionStorage.setItem(RETURN_KEY, window.location.href);
     window.location.assign(START_URL);
     return () => {};
   }
@@ -35,7 +38,12 @@ export function openSsoWindow(onDone: (error: string | null) => void): () => voi
 export function reportSsoDone(onReceived: () => void): () => void {
   const error = new URLSearchParams(window.location.search).get("error");
   const channel = openChannel();
-  const alone = window.setTimeout(() => window.location.replace(error ? `/?sso_error=${encodeURIComponent(error)}` : "/"), 1_000);
+  const alone = window.setTimeout(() => {
+    const back = new URL(sessionStorage.getItem(RETURN_KEY) ?? window.location.origin);
+    sessionStorage.removeItem(RETURN_KEY);
+    if (error) back.searchParams.set("sso_error", error);
+    window.location.replace(back);
+  }, 1_000);
   channel.onmessage = (event: MessageEvent<Message>) => {
     if (event.data.type !== "received") return;
     window.clearTimeout(alone);

@@ -1,8 +1,10 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { config } from "../config.js";
+import { getPublicBaseUrl } from "./app-settings.js";
 import { pool } from "./database.js";
 import { createOpaqueToken, hashToken } from "./security.js";
 import { authenticateMcpToken } from "./mcp-access.js";
+import { RESOURCE_METADATA_PATH } from "./mcp-oauth.js";
 import { SSO_USER_ALLOWED } from "./sso.js";
 import { permissionsOf } from "./staff-permissions.js";
 import { allows, isStaff, tunnelAccessLevel, type AccessLevel } from "./staff-access.js";
@@ -65,15 +67,22 @@ export async function requireSessionAuth(request: FastifyRequest, reply: Fastify
   void pool.query("UPDATE sessions SET last_seen_at = now() WHERE id = $1", [row.session_id]);
 }
 
+// Tells a client where to begin connecting through OAuth.
+async function challenge(reply: FastifyReply, error?: string): Promise<void> {
+  reply.header("WWW-Authenticate", `Bearer ${error ? `error="${error}", ` : ""}resource_metadata="${await getPublicBaseUrl()}${RESOURCE_METADATA_PATH}"`);
+}
+
 export async function requireMcpAuth(request: FastifyRequest, reply: FastifyReply): Promise<void> {
   const authorization = request.headers.authorization;
   const token = authorization?.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
   if (!token) {
+    await challenge(reply);
     await reply.code(401).send({ error: "MCP bearer token required" });
     return;
   }
   const user = await authenticateMcpToken(token);
   if (!user) {
+    await challenge(reply, "invalid_token");
     await reply.code(401).send({ error: "MCP is disabled, or the bearer token is invalid or expired" });
     return;
   }

@@ -16,6 +16,7 @@ import { dashboardRoutes } from "./routes/dashboard.js";
 import { enrollmentRoutes } from "./routes/enrollment.js";
 import { fileRoutes } from "./routes/files.js";
 import { mcpRoutes } from "./routes/mcp.js";
+import { mcpOAuthRoutes } from "./routes/mcp-oauth.js";
 import { mcpTokenRoutes } from "./routes/mcp-tokens.js";
 import { remoteFileRoutes } from "./routes/remote-files.js";
 import { settingsRoutes } from "./routes/settings.js";
@@ -90,6 +91,7 @@ export async function buildApp() {
   await automationRoutes(app);
   await settingsRoutes(app);
   await mcpTokenRoutes(app);
+  await mcpOAuthRoutes(app);
   await mcpRoutes(app);
 
   const webRoot = join(dirname(fileURLToPath(import.meta.url)), "../../web/dist");
@@ -98,7 +100,7 @@ export async function buildApp() {
       await access(join(webRoot, "index.html"));
       await app.register(fastifyStatic, { root: webRoot, prefix: "/" });
       app.setNotFoundHandler(async (request, reply) => {
-        if (request.url.startsWith("/api/") || request.url.startsWith("/e/") || request.url.startsWith("/mcp")) {
+        if (request.url.startsWith("/api/") || request.url.startsWith("/e/") || request.url.startsWith("/mcp") || request.url.startsWith("/.well-known/")) {
           return reply.code(404).send({ error: "Not found" });
         }
         return reply.type("text/html").sendFile("index.html");

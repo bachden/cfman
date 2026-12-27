@@ -36,7 +36,10 @@ export function LoginPage({ onLogin }: { onLogin: (user: User) => void }) {
   const { data: sso } = useQuery({ queryKey: ["auth", "sso"], queryFn: () => api.get<{ enabled: boolean; host: string | null }>("/api/auth/sso") });
   // So that a reload does not show the same error again.
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).has("sso_error")) window.history.replaceState(null, "", window.location.pathname);
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("sso_error")) return;
+    url.searchParams.delete("sso_error");
+    window.history.replaceState(null, "", url);
   }, []);
 
   const stopWaiting = useRef<(() => void) | null>(null);
