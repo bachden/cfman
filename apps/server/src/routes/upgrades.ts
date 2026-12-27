@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { accessError, requireMaintenance, requireUser } from "../lib/auth.js";
+import { MAINTENANCE_ERROR, requireMaintenance, requireUser } from "../lib/auth.js";
 import { allows, tunnelAccessLevels } from "../lib/staff-access.js";
 import { permissionsOf } from "../lib/staff-permissions.js";
 import { CLOUDFLARED_VERSION_PATTERN } from "../lib/cloudflared-release.js";
@@ -42,10 +42,10 @@ export async function upgradeRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/tunnels/upgrades/bulk", { preHandler: requireUser }, async (request, reply) => {
     const { tunnelIds, ...body } = bulkUpgradeSchema.parse(request.body);
     const user = request.authUser!;
-    if (!(await permissionsOf(user)).maintain) return reply.code(403).send({ error: "This needs the maintenance permission. Ask an administrator" });
     const levels = await tunnelAccessLevels(user, tunnelIds);
     if (tunnelIds.some((id) => !levels.has(id.toLowerCase()))) return reply.code(404).send({ error: "Tunnel not found" });
-    if ([...levels.values()].some((level) => !allows(level, "operate"))) return reply.code(403).send({ error: accessError("operate") });
+    const needed = (await permissionsOf(user)).maintain ? "operate" : "full";
+    if ([...levels.values()].some((level) => !allows(level, needed))) return reply.code(403).send({ error: MAINTENANCE_ERROR });
     const pending = [...new Set(tunnelIds)];
     const results: Array<{ tunnelId: string; started: boolean; error?: string } & Partial<StartedUpgrade>> = [];
     const worker = async () => {

@@ -53,6 +53,8 @@ export function ExecutionVariablesEditor({ value: current, saved, onChange, buil
   onChange: (value: VariableSet) => void;
   builtIns?: string[];
 }) {
+  // Staff are not shown the value of a saved secret: an empty one keeps it.
+  const { isAdmin } = useCurrentUser();
   // What each open row held when it was opened, so cancelling can put it back.
   // Keyed by the row's current name, which moves when the row is renamed.
   const [open, setOpen] = useState<Map<string, VariableRow>>(new Map());
@@ -84,6 +86,7 @@ export function ExecutionVariablesEditor({ value: current, saved, onChange, buil
       const { name, value, secret } = row;
       const isBuiltIn = builtIns.includes(name);
       const isSaved = name in saved.variables;
+      const hidden = !isAdmin && saved.secrets.includes(name);
       if (!open.has(name) && isSaved) return <div className="execution-variable-row execution-variable-row-display" key={index}>
         <code className="execution-variable-name-label">{name}</code>
         <span className="execution-variable-value-label">{secret ? "Secret" : value || "—"}</span>
@@ -92,10 +95,10 @@ export function ExecutionVariablesEditor({ value: current, saved, onChange, buil
         </div>
       </div>;
       return <div className="execution-variable-row" key={index} onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); cancel(name); } }}>
-        <input className="mono-input" value={name} disabled={isBuiltIn} onChange={(event) => edit(row, { name: event.target.value.toUpperCase() })} aria-label={`Variable name ${name}`} />
-        <input value={value} onChange={(event) => edit(row, { value: event.target.value })} aria-label={`Value for ${name}`} />
+        <input className="mono-input" value={name} disabled={isBuiltIn || hidden} onChange={(event) => edit(row, { name: event.target.value.toUpperCase() })} aria-label={`Variable name ${name}`} />
+        <input value={value} placeholder={hidden ? "Unchanged" : undefined} onChange={(event) => edit(row, { value: event.target.value })} aria-label={`Value for ${name}`} />
         <div className="execution-variable-row-actions">
-          <SecretToggle name={name} secret={secret} onChange={(next) => edit(row, { secret: next })} />
+          {!hidden && <SecretToggle name={name} secret={secret} onChange={(next) => edit(row, { secret: next })} />}
           {open.has(name) && <button className="icon-button" type="button" title={`Done editing ${name}`} aria-label={`Done editing ${name}`} onClick={() => close(name)}><Check size={14} /></button>}
           <button className="icon-button" type="button" title={`Cancel editing ${name} (Esc)`} aria-label={`Cancel editing ${name}`} onClick={() => cancel(name)}><X size={14} /></button>
           <button className="icon-button account-delete" type="button" title={`Remove ${name}`} aria-label={`Remove ${name}`} disabled={isBuiltIn} onClick={() => remove(name)}><Trash2 size={15} /></button>

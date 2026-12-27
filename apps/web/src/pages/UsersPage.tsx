@@ -12,7 +12,7 @@ import type { AccessLevel, AppSettings, ManagedUser, StaffPermissions, Tunnel, T
 const LEVELS: Array<{ value: AccessLevel; label: string; help: string }> = [
   { value: "view", label: "View", help: "see its state, routes, and what ran on it" },
   { value: "operate", label: "Operate", help: "also run approved scripts, and cancel their own runs" },
-  { value: "full", label: "Full", help: "also run inline scripts, transfer files, and open remote desktop or SSH" }
+  { value: "full", label: "Full", help: "everything on the tunnel except deleting it: inline scripts, file transfer, remote desktop and SSH, enrolling and unenrolling, connectivity, WAF, variables, and maintenance" }
 ];
 
 type PendingRemoteAccess = { tunnelId: string; displayName: string; error: string | null };
@@ -201,7 +201,7 @@ function PermissionsDialog({ user, saving, onClose, onSave }: { user: ManagedUse
       onSave({ maintain, viewAutomation, folders: wholeStore ? [""] : folders.split("\n").map((folder) => folder.trim().replace(/^\/+|\/+$/g, "")).filter(Boolean) });
     }}>
       <label className="permission-row"><input type="checkbox" checked={maintain} onChange={(event) => setMaintain(event.target.checked)} />
-        <span>Maintain tunnels<small>Upgrade the command agent and cloudflared, retry remote desktop and SSH, and issue diagnostic commands, on tunnels they have at Operate or Full.</small></span></label>
+        <span>Maintain tunnels<small>Upgrade the command agent and cloudflared, retry remote desktop and SSH, and issue diagnostic commands, on tunnels they have at Operate. Full includes this.</small></span></label>
       <label className="permission-row"><input type="checkbox" checked={viewAutomation} onChange={(event) => setViewAutomation(event.target.checked)} />
         <span>View automation<small>Read every rule, its script, and what its runs printed, tunnels they were not given included. They cannot change or run a rule.</small></span></label>
       <label className="permission-row"><input type="checkbox" checked={wholeStore} onChange={(event) => setWholeStore(event.target.checked)} />

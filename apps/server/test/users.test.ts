@@ -112,14 +112,10 @@ test("staff see and use only the tunnels they were given", async () => {
   assert.equal((await call("sam", "POST", "/api/tunnels/refresh", { tunnelIds: [sharedTunnel, hiddenTunnel] })).statusCode, 404);
 });
 
-test("staff cannot add, remove, enroll, or reconfigure even a tunnel they were given", async () => {
+test("staff cannot add or delete tunnels, nor administer cfman", async () => {
   const denied: Array<[Method, string]> = [
     ["POST", "/api/tunnels"],
     ["DELETE", `/api/tunnels/${sharedTunnel}`],
-    ["POST", `/api/tunnels/${sharedTunnel}/enrollments`],
-    ["PUT", `/api/tunnels/${sharedTunnel}/connectivity`],
-    ["PUT", `/api/tunnels/${sharedTunnel}/execution-variables`],
-    ["POST", `/api/tunnels/${sharedTunnel}/upgrades`],
     ["GET", "/api/users"], ["GET", "/api/accounts"], ["GET", "/api/audit"], ["GET", "/api/dashboard"],
     ["GET", "/api/automation/rules"], ["PATCH", "/api/settings/mcp"], ["PUT", "/api/settings/file-storage"]
   ];
@@ -211,7 +207,13 @@ test("the level on a tunnel decides how far staff may go on it", async () => {
     ["cancel own", "POST", `${base}/command-executions/${own}/cancel`, undefined, { view: 403, operate: 409, full: 409 }],
     ["cancel another's", "POST", `${base}/command-executions/${other}/cancel`, undefined, { view: 403, operate: 403, full: 409 }],
     ["upload", "POST", `${base}/remote-files/uploads`, { folder: "/tmp", name: "a", size: 1 }, { view: 403, operate: 403, full: 409 }],
-    ["reconfigure", "PUT", `${base}/connectivity`, {}, { view: 403, operate: 403, full: 403 }]
+    ["reconfigure", "PUT", `${base}/connectivity`, {}, { view: 403, operate: 403, full: 400 }],
+    ["enrollment history", "GET", `${base}/enrollments`, undefined, { view: 403, operate: 403, full: 200 }],
+    ["unenroll", "POST", `${base}/enrollments/${ids.sam}/unenroll`, {}, { view: 403, operate: 403, full: 404 }],
+    ["other zones", "GET", `${base}/zones`, undefined, { view: 403, operate: 403, full: 200 }],
+    ["enable remote desktop", "POST", `${base}/rdp/enable`, undefined, { view: 403, operate: 403, full: 409 }],
+    ["delete preflight", "GET", `${base}/delete-preflight`, undefined, { view: 403, operate: 403, full: 403 }],
+    ["delete", "DELETE", base, {}, { view: 403, operate: 403, full: 403 }]
   ];
   for (const level of ["view", "operate", "full"] as const) {
     assert.equal((await grant(level)).statusCode, 200);
@@ -481,6 +483,62 @@ test("staff read the whole file store and change only the folders they were give
   assert.equal((await app.inject({ method: "GET", url: "/api/files", headers: { host } })).statusCode, 401);
 });
 
+test("Full access is everything on that tunnel but deleting it", async () => {
+  const base = `/api/tunnels/${sharedTunnel}`;
+  assert.equal((await call("alice", "PUT", `/api/users/${ids.sam}/access`, { tunnels: [{ tunnelId: sharedTunnel, level: "full" }] })).statusCode, 200);
+  const account = (await pool.query("SELECT account_id, zone_id FROM tunnels WHERE id = $1", [sharedTunnel])).rows[0];
+  const addZone = async (accountId: string, name: string) => (await pool.query("INSERT INTO zones(account_id, name) VALUES ($1, $2) RETURNING id", [accountId, name])).rows[0].id as string;
+  const sibling = await addZone(account.account_id, "sibling.example");
+  const elsewhere = (await pool.query("INSERT INTO cloudflare_accounts(name, provider_mode, status) VALUES ('elsewhere', 'mock', 'active') RETURNING id")).rows[0].id as string;
+  const foreign = await addZone(elsewhere, "foreign.example");
+
+  // As after an unenrollment, which is when the zone can change.
+  await pool.query("DELETE FROM enrollments WHERE tunnel_id = $1", [sharedTunnel]);
+  await pool.query("UPDATE tunnels SET cf_tunnel_id = null WHERE id = $1", [sharedTunnel]);
+  const connectivity = { publications: [{ suffix: "", routes: [{ path: "/", serviceUrl: "http://localhost:8080" }] }] };
+  assert.equal((await call("sam", "PUT", `${base}/connectivity`, connectivity)).statusCode, 200);
+  assert.equal((await call("sam", "PUT", `/api/tunnels/${hiddenTunnel}/connectivity`, connectivity)).statusCode, 404);
+  const route = (await call("sam", "GET", base)).json().tunnel.publications[0].routes[0];
+  assert.equal((await call("sam", "PATCH", `${base}/routes/${route.id}/waf`, { enabled: true, allowedIps: ["203.0.113.7"] })).statusCode, 200);
+
+  const zones = (await call("sam", "GET", `${base}/zones`)).json().zones as Array<{ id: string }>;
+  assert.deepEqual(zones.map((zone) => zone.id), [sibling]);
+  assert.ok((await call("alice", "GET", `${base}/zones`)).json().zones.some((zone: { id: string }) => zone.id === foreign));
+  assert.equal((await call("sam", "PATCH", `${base}/zone`, { zoneId: foreign })).statusCode, 403);
+  assert.equal((await call("sam", "PATCH", `${base}/zone`, { zoneId: sibling })).statusCode, 200);
+  assert.equal((await call("alice", "PATCH", `${base}/zone`, { zoneId: account.zone_id })).statusCode, 200);
+
+  const issued = await call("sam", "POST", `${base}/enrollments`, {});
+  assert.equal(issued.statusCode, 201, issued.body);
+  const enrollment = `${base}/enrollments/${issued.json().id}`;
+  assert.match((await call("sam", "GET", `${enrollment}/install-script`)).json().shell, /install\.sh$/);
+  await pool.query("UPDATE enrollments SET status = 'installed', platform = 'linux', installed_at = now(), claimed_at = now() WHERE id = $1", [issued.json().id]);
+  assert.equal((await call("sam", "PUT", `/api/tunnels/${hiddenTunnel}/enrollments/${issued.json().id}/execution-variables`, { variables: {} })).statusCode, 404);
+  const unenroll = await call("sam", "POST", `${enrollment}/unenroll`, {});
+  assert.equal(unenroll.statusCode, 200, unenroll.body);
+  assert.match(unenroll.json().urls.shell, /unenroll\.sh/);
+
+  // Secrets stay secret, and survive being saved by someone who cannot see them.
+  for (const [url, table, id] of [[base, "tunnels", sharedTunnel], [enrollment, "enrollments", issued.json().id]] as const) {
+    const save = async (as: string, body: object) => {
+      const response = await call(as, "PUT", `${url}/execution-variables`, body);
+      assert.equal(response.statusCode, 200, response.body);
+      assert.ok(as === "alice" || !response.body.includes("hunter2"), "the answer does not show it either");
+      return (await pool.query(`SELECT execution_variables AS variables, secret_variables AS secrets FROM ${table} WHERE id = $1`, [id])).rows[0];
+    };
+    await save("alice", { variables: { DB_PASS: "hunter2-long", PORT: "1" }, secrets: ["DB_PASS"] });
+    assert.ok(!(await call("sam", "GET", `${base}/enrollments`)).body.includes("hunter2"));
+    assert.ok(!(await call("sam", "GET", base)).body.includes("hunter2"));
+    assert.deepEqual(await save("sam", { variables: { DB_PASS: "", PORT: "2" }, secrets: [] }), { variables: { DB_PASS: "hunter2-long", PORT: "2" }, secrets: ["DB_PASS"] });
+    await save("sam", { variables: { DB_PASS: "", COPY: "$DB_PASS" } });
+    assert.ok(!(await call("sam", "POST", `${base}/execution-variables/resolve`, {})).body.includes("hunter2"), "nor through another variable");
+    assert.deepEqual(await save("sam", { variables: { DB_PASS: "new" }, secrets: [] }), { variables: { DB_PASS: "new" }, secrets: ["DB_PASS"] });
+    await save("alice", { variables: {}, secrets: [] });
+  }
+  assert.equal((await call("sam", "DELETE", base, { confirmName: "shared", force: true })).statusCode, 403);
+  assert.equal((await pool.query("SELECT 1 FROM tunnels WHERE id = $1", [sharedTunnel])).rowCount, 1);
+});
+
 test("maintenance and automation are opened to staff one at a time", async () => {
   const base = `/api/tunnels/${sharedTunnel}`;
   const set = async (maintain: boolean, viewAutomation: boolean, level: string) => {
@@ -492,7 +550,7 @@ test("maintenance and automation are opened to staff one at a time", async () =>
     ["POST", `${base}/rdp/retry`, undefined, 409], ["POST", "/api/tunnels/upgrades/bulk", { component: "command_agent", tunnelIds: [sharedTunnel] }, 202]
   ];
   await pool.query("DELETE FROM enrollments WHERE tunnel_id = $1", [sharedTunnel]);
-  for (const [maintain, level, allowed] of [[false, "full", false], [true, "view", false], [true, "operate", true]] as const) {
+  for (const [maintain, level, allowed] of [[false, "operate", false], [true, "view", false], [true, "operate", true], [false, "full", true]] as const) {
     await set(maintain, false, level);
     for (const [method, url, body, code] of maintenance) {
       const response = await call("sam", method, url, body);

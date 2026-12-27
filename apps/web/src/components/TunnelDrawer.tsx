@@ -7,7 +7,7 @@ import { api } from "../api";
 import { emptyExecutionStats, type AppSettings, type ArgumentBindings, type CloudflareAccount, type DiagnoseResult, type EnrollmentResult, type ExecutionStats, type ExecutionVariables, type ManagedScript, type ManagedScriptSummary, type ScriptArgument, type Tunnel, type TunnelCommandExecution, type TunnelDeletePreflight, type TunnelEnrollment, type TunnelRoute, type UnenrollmentResult, type UpgradeComponent, type VariableSet } from "../types";
 import { ConnectivityEditor, connectivityPayload, validatePublications, type DraftPublication } from "./ConnectivityEditor";
 import { CopyButton } from "./CopyButton";
-import { useCurrentUser } from "./CurrentUser";
+import { mayMaintain, useCurrentUser } from "./CurrentUser";
 import { useDrawers, type TunnelDrawerTab } from "./DrawerContext";
 import { ExecutionLog } from "./ExecutionLog";
 import { ExecutionStatsSummary } from "./ExecutionStatsSummary";
@@ -64,7 +64,7 @@ export function TunnelDrawer({ tunnelId, tab, initialExpandEnrollmentId, initial
   const isCfmanSelf = currentTunnel ? isCfmanSelfTunnel(currentTunnel, publicBaseUrl) : false;
   const drawerHostPlatform = currentTunnel ? activeEnrollmentPlatform(currentTunnel) : null;
   const fullAccess = currentTunnel?.accessLevel === "full";
-  const canMaintain = permissions.maintain && currentTunnel !== undefined && currentTunnel.accessLevel !== "view";
+  const canMaintain = currentTunnel !== undefined && mayMaintain(permissions, currentTunnel);
   const sshRoutePublication = currentTunnel?.publications.find((publication) => publication.routes.some((route) => route.serviceUrl.startsWith("ssh://")));
   const sshRoute = sshRoutePublication?.routes.find((route) => route.serviceUrl.startsWith("ssh://"));
   const sshDirectRouteCommand = sshRoutePublication ? `ssh -o ProxyCommand="cloudflared access ssh --hostname ${sshRoutePublication.hostname}" ${currentTunnel?.sshUsername ?? "root"}@${sshRoutePublication.hostname}` : "";
@@ -72,7 +72,7 @@ export function TunnelDrawer({ tunnelId, tab, initialExpandEnrollmentId, initial
   const { data: enrollmentData } = useQuery({
     queryKey: ["tunnel-enrollments", tunnelId, enrollmentPage, enrollmentPageSize],
     queryFn: () => api.get<{ enrollments: TunnelEnrollment[]; pagination: { page: number; pageSize: number; total: number; totalPages: number } }>(`/api/tunnels/${tunnelId}/enrollments?page=${enrollmentPage}&pageSize=${enrollmentPageSize}`),
-    enabled: Boolean(isAdmin && tunnelId && tab === "overall"),
+    enabled: Boolean(fullAccess && tunnelId && tab === "overall"),
     refetchInterval: (query) => query.state.data?.enrollments.some((enrollment) => ["never_run", "running", "unenroll_pending"].includes(enrollmentDisplayStatus(enrollment))) ? 2000 : false
   });
   const enrollmentPagination = enrollmentData?.pagination;
@@ -235,13 +235,13 @@ export function TunnelDrawer({ tunnelId, tab, initialExpandEnrollmentId, initial
         {tab === "overall" && <div className="tunnel-drawer-tab">
           {currentTunnel.wafWarning && <div className="inline-alert"><AlertTriangle size={14} />WAF rule could not be applied for one or more routes - they're reachable without WAF protection: {currentTunnel.wafWarning}</div>}
           <section className="tunnel-drawer-section">
-            <header className="tunnel-section-heading"><div><h3>Tunnel overview</h3><span>Tunnel assignment and infrastructure</span></div>{isAdmin && <div className="tunnel-section-heading-actions"><button className="button button-secondary" type="button" onClick={() => setTunnelVariablesOpen(true)}><Braces size={15} />Variables</button></div>}</header>
+            <header className="tunnel-section-heading"><div><h3>Tunnel overview</h3><span>Tunnel assignment and infrastructure</span></div>{fullAccess && <div className="tunnel-section-heading-actions"><button className="button button-secondary" type="button" onClick={() => setTunnelVariablesOpen(true)}><Braces size={15} />Variables</button></div>}</header>
             <dl className="detail-list">
               <div><dt>Tunnel code</dt><dd>{currentTunnel.tenantCode} / {currentTunnel.tunnelCode}</dd></div>
               <div><dt>Account</dt><dd>{currentTunnel.accountName}</dd></div>
               {/* Reassignment is driven by the zone - the account follows from it - so the
                   action lives on the value it changes instead of in the section header. */}
-              <div><dt>Zone</dt><dd className="detail-value-row"><span>{currentTunnel.zoneName}</span>{isAdmin && !currentTunnel.cfTunnelId && !(currentTunnel.enrollments ?? []).some((enrollment) => enrollment.isCurrent) && <button className="button button-secondary button-small" type="button" title="Change account/zone" onClick={() => setReassigningZone(true)}><Settings2 size={14} />Change</button>}</dd></div>
+              <div><dt>Zone</dt><dd className="detail-value-row"><span>{currentTunnel.zoneName}</span>{fullAccess && !currentTunnel.cfTunnelId && !(currentTunnel.enrollments ?? []).some((enrollment) => enrollment.isCurrent) && <button className="button button-secondary button-small" type="button" title="Change account/zone" onClick={() => setReassigningZone(true)}><Settings2 size={14} />Change</button>}</dd></div>
               <div><dt>Tunnel</dt><dd>{currentTunnel.cfTunnelId ? currentTunnel.cfAccountId ? <a className="mono detail-link" href={`https://dash.cloudflare.com/${encodeURIComponent(currentTunnel.cfAccountId)}/tunnels/${encodeURIComponent(currentTunnel.cfTunnelId)}/overview`} target="_blank" rel="noreferrer" title="Open tunnel details in Cloudflare">{currentTunnel.cfTunnelName ?? currentTunnel.cfTunnelId}</a> : <span className="mono">{currentTunnel.cfTunnelName ?? currentTunnel.cfTunnelId}</span> : "Not provisioned"}</dd></div>
               {currentTunnel.commandAgent && currentTunnel.components && <>
                 <div><dt>Command agent</dt><dd className="detail-value-row"><ComponentVersionLabel tunnel={currentTunnel} component="command_agent" />{canMaintain && <button className="button button-secondary button-small" type="button" onClick={() => setUpgradeComponent("command_agent")}>Upgrade</button>}</dd></div>
@@ -249,9 +249,9 @@ export function TunnelDrawer({ tunnelId, tab, initialExpandEnrollmentId, initial
               </>}
             </dl>
           </section>
-          {!isAdmin && canMaintain && <div className="detail-actions"><button className="button button-secondary" type="button" onClick={() => setTroubleshootOpen(true)}><RefreshCw size={15} />Troubleshoot</button></div>}
-          {isAdmin && <><div className="detail-actions">
-            <button className="button button-danger" onClick={openDelete} disabled={deletePreflightMutation.isPending || deleteTunnel.isPending}><Trash2 size={15} />Delete tunnel</button>
+          {!fullAccess && canMaintain && <div className="detail-actions"><button className="button button-secondary" type="button" onClick={() => setTroubleshootOpen(true)}><RefreshCw size={15} />Troubleshoot</button></div>}
+          {fullAccess && <><div className="detail-actions">
+            {isAdmin ? <button className="button button-danger" onClick={openDelete} disabled={deletePreflightMutation.isPending || deleteTunnel.isPending}><Trash2 size={15} />Delete tunnel</button> : <span />}
             <div className="detail-actions-secondary"><button className="button button-secondary" onClick={() => setTroubleshootOpen(true)}><RefreshCw size={15} />Troubleshoot</button><button className="button button-primary" onClick={() => mutation.mutate()} disabled={mutation.isPending}><TerminalSquare size={16} />{mutation.isPending ? "Issuing..." : "New enrollment"}</button></div>
           </div>
           <EnrollmentHistory tunnelId={currentTunnel.id} enrollments={enrollmentData?.enrollments ?? []} pagination={enrollmentPagination} autoExpandId={autoExpandEnrollmentId} onPageChange={setEnrollmentPage} onDelete={(enrollment) => setDeleteEnrollmentTarget(enrollment)} onUnenroll={openUnenroll} deleting={deleteEnrollment.isPending} unenrolling={issueUnenrollment.isPending} />
@@ -275,7 +275,7 @@ export function TunnelDrawer({ tunnelId, tab, initialExpandEnrollmentId, initial
           })()}</>}
         </div>}
         {tab === "ingress" && <div className="tunnel-drawer-tab">
-          {editingConnectivity ? <EditConnectivityPanel tunnel={currentTunnel} onClose={() => setEditingConnectivity(false)} /> : <section className="tunnel-drawer-section publication-summary"><header className="tunnel-section-heading"><div><h3>Published endpoints</h3><span>{currentTunnel.publications.length} hostname{currentTunnel.publications.length === 1 ? "" : "s"}</span></div>{isAdmin && <button className="button button-secondary" type="button" onClick={() => setEditingConnectivity(true)}><Settings2 size={15} />Edit connectivity</button>}</header>{currentTunnel.publications.map((publication) => <div className="publication-summary-item" key={publication.id}><div className="publication-summary-head"><code>{publication.hostname}</code>{isCfmanSelf && cfmanSelfPublication(currentTunnel, publicBaseUrl)?.id === publication.id && <><span className="cfman-self-tag" title="This tunnel is CFMan's own self-hosted target">CFMAN SELF</span>{isAdmin && <button className="button button-secondary button-small publication-reconcile-button" type="button" title="Check and fix CFMan's own remote-agent routes and merged WAF rule for this hostname" disabled={reconcileCfmanSelf.isPending} onClick={() => reconcileCfmanSelf.mutate()}><RefreshCw size={14} className={reconcileCfmanSelf.isPending ? "spin-icon" : undefined} />{reconcileCfmanSelf.isPending ? "Reconciling..." : "Reconcile"}</button>}</>}<StatusBadge status={publication.status} /></div>{publication.routes.map((route) => { const isSshRoute = route.serviceUrl.startsWith("ssh://"); return <div className="publication-route" key={route.id}><code>{route.path}</code><span>→</span><code>{route.kind === "command_agent" ? "CFMan command agent" : isSshRoute ? `SSH ${route.serviceUrl.replace("ssh://", "")}` : route.serviceUrl}</code><div className="publication-route-actions">{!isSshRoute && <button className="button button-secondary publication-verify-button" type="button" onClick={() => verify.mutate(route.id)} disabled={verify.isPending}><CheckCircle2 size={15} />{verify.isPending && verify.variables === route.id ? "Checking..." : "Verify endpoint"}</button>}{isAdmin && <button className={`button button-secondary publication-waf-button ${route.wafEnabled && route.wafRuleId ? "waf-active" : ""}`} type="button" title={route.wafEnabled && !route.wafRuleId ? "WAF policy is pending application" : "Manage route WAF"} onClick={() => setWafRoute(route)}><ShieldCheck size={15} />WAF</button>}</div></div>; })}</div>)}</section>}
+          {editingConnectivity ? <EditConnectivityPanel tunnel={currentTunnel} onClose={() => setEditingConnectivity(false)} /> : <section className="tunnel-drawer-section publication-summary"><header className="tunnel-section-heading"><div><h3>Published endpoints</h3><span>{currentTunnel.publications.length} hostname{currentTunnel.publications.length === 1 ? "" : "s"}</span></div>{fullAccess && <button className="button button-secondary" type="button" onClick={() => setEditingConnectivity(true)}><Settings2 size={15} />Edit connectivity</button>}</header>{currentTunnel.publications.map((publication) => <div className="publication-summary-item" key={publication.id}><div className="publication-summary-head"><code>{publication.hostname}</code>{isCfmanSelf && cfmanSelfPublication(currentTunnel, publicBaseUrl)?.id === publication.id && <><span className="cfman-self-tag" title="This tunnel is CFMan's own self-hosted target">CFMAN SELF</span>{fullAccess && <button className="button button-secondary button-small publication-reconcile-button" type="button" title="Check and fix CFMan's own remote-agent routes and merged WAF rule for this hostname" disabled={reconcileCfmanSelf.isPending} onClick={() => reconcileCfmanSelf.mutate()}><RefreshCw size={14} className={reconcileCfmanSelf.isPending ? "spin-icon" : undefined} />{reconcileCfmanSelf.isPending ? "Reconciling..." : "Reconcile"}</button>}</>}<StatusBadge status={publication.status} /></div>{publication.routes.map((route) => { const isSshRoute = route.serviceUrl.startsWith("ssh://"); return <div className="publication-route" key={route.id}><code>{route.path}</code><span>→</span><code>{route.kind === "command_agent" ? "CFMan command agent" : isSshRoute ? `SSH ${route.serviceUrl.replace("ssh://", "")}` : route.serviceUrl}</code><div className="publication-route-actions">{!isSshRoute && <button className="button button-secondary publication-verify-button" type="button" onClick={() => verify.mutate(route.id)} disabled={verify.isPending}><CheckCircle2 size={15} />{verify.isPending && verify.variables === route.id ? "Checking..." : "Verify endpoint"}</button>}{fullAccess && <button className={`button button-secondary publication-waf-button ${route.wafEnabled && route.wafRuleId ? "waf-active" : ""}`} type="button" title={route.wafEnabled && !route.wafRuleId ? "WAF policy is pending application" : "Manage route WAF"} onClick={() => setWafRoute(route)}><ShieldCheck size={15} />WAF</button>}</div></div>; })}</div>)}</section>}
         </div>}
         {tab === "connect" && <div className="tunnel-drawer-tab tunnel-connect-tab">
           {fullAccess && drawerHostPlatform === "windows" && <section className="tunnel-drawer-section rdp-section">
@@ -283,7 +283,7 @@ export function TunnelDrawer({ tunnelId, tab, initialExpandEnrollmentId, initial
             <div className="rdp-connection-row">
               <div className="rdp-connection-item"><span className="rdp-connection-label">Target</span><code className="rdp-connection-value" title={currentTunnel.rdpTargetIp ? `${currentTunnel.rdpTargetIp}:3389` : "Not enabled yet"}>{currentTunnel.rdpTargetIp ? `${currentTunnel.rdpTargetIp}:3389` : "Not enabled yet"}</code></div>
               <div className="rdp-connection-item"><span className="rdp-connection-label">Gateway</span><code className="rdp-connection-value" title={currentTunnel.rdpUrl ?? "Not provisioned"}>{currentTunnel.rdpUrl ?? "Not provisioned"}</code></div>
-              <div className="rdp-connection-action">{currentTunnel.rdpStatus === "ready" && currentTunnel.rdpUrl && <a className="button button-primary" href={currentTunnel.rdpUrl} target="_blank" rel="noreferrer"><MonitorUp size={16} />Remote desktop</a>}{canMaintain && currentTunnel.rdpTargetIp && currentTunnel.rdpStatus !== "ready" && <button className="button button-secondary" onClick={() => retryRdp.mutate()} disabled={retryRdp.isPending}><RefreshCw size={15} />{retryRdp.isPending ? "Retrying..." : "Retry RDP"}</button>}{isAdmin && !currentTunnel.rdpTargetIp && <button className="button button-secondary" onClick={() => enableRds.mutate()} disabled={enableRds.isPending}><MonitorUp size={15} />{enableRds.isPending ? "Enabling..." : "Enable RDP"}</button>}</div>
+              <div className="rdp-connection-action">{currentTunnel.rdpStatus === "ready" && currentTunnel.rdpUrl && <a className="button button-primary" href={currentTunnel.rdpUrl} target="_blank" rel="noreferrer"><MonitorUp size={16} />Remote desktop</a>}{canMaintain && currentTunnel.rdpTargetIp && currentTunnel.rdpStatus !== "ready" && <button className="button button-secondary" onClick={() => retryRdp.mutate()} disabled={retryRdp.isPending}><RefreshCw size={15} />{retryRdp.isPending ? "Retrying..." : "Retry RDP"}</button>}{fullAccess && !currentTunnel.rdpTargetIp && <button className="button button-secondary" onClick={() => enableRds.mutate()} disabled={enableRds.isPending}><MonitorUp size={15} />{enableRds.isPending ? "Enabling..." : "Enable RDP"}</button>}</div>
             </div>
             {currentTunnel.rdpLastError && <div className="inline-alert">{currentTunnel.rdpLastError}</div>}
           </section>}
@@ -292,7 +292,7 @@ export function TunnelDrawer({ tunnelId, tab, initialExpandEnrollmentId, initial
             <div className="rdp-connection-row">
               <div className="rdp-connection-item"><span className="rdp-connection-label">Target</span><code className="rdp-connection-value" title={sshRoute ? `${currentTunnel.sshUsername ?? "root"}@${sshRoute.serviceUrl.replace("ssh://", "")}` : "Not enabled yet"}>{sshRoute ? `${currentTunnel.sshUsername ?? "root"}@${sshRoute.serviceUrl.replace("ssh://", "")}` : "Not enabled yet"}</code></div>
               <div className="rdp-connection-item"><span className="rdp-connection-label">Gateway</span><code className="rdp-connection-value" title={currentTunnel.sshUrl ?? "Not provisioned"}>{currentTunnel.sshUrl ?? "Not provisioned"}</code></div>
-              <div className="rdp-connection-action">{currentTunnel.sshStatus === "ready" && currentTunnel.sshUrl && <a className="button button-primary" href={currentTunnel.sshUrl} target="_blank" rel="noreferrer"><TerminalSquare size={16} />Browser SSH</a>}{canMaintain && sshRoutePublication && currentTunnel.sshStatus !== "ready" && <button className="button button-secondary" onClick={() => retrySsh.mutate()} disabled={retrySsh.isPending}><RefreshCw size={15} />{retrySsh.isPending ? "Retrying..." : "Retry SSH"}</button>}{isAdmin && !sshRoutePublication && <button className="button button-secondary" onClick={() => setEnableSshOpen(true)}><TerminalSquare size={15} />Enable SSH</button>}</div>
+              <div className="rdp-connection-action">{currentTunnel.sshStatus === "ready" && currentTunnel.sshUrl && <a className="button button-primary" href={currentTunnel.sshUrl} target="_blank" rel="noreferrer"><TerminalSquare size={16} />Browser SSH</a>}{canMaintain && sshRoutePublication && currentTunnel.sshStatus !== "ready" && <button className="button button-secondary" onClick={() => retrySsh.mutate()} disabled={retrySsh.isPending}><RefreshCw size={15} />{retrySsh.isPending ? "Retrying..." : "Retry SSH"}</button>}{fullAccess && !sshRoutePublication && <button className="button button-secondary" onClick={() => setEnableSshOpen(true)}><TerminalSquare size={15} />Enable SSH</button>}</div>
             </div>
             {sshRoutePublication && <div className="inline-note"><TerminalSquare size={14} /><span>Direct route, using whatever SSH key or password is already authorized on the target machine:<div className="inline-note-code-row"><code>{sshDirectRouteCommand}</code><CopyButton value={sshDirectRouteCommand} label="Copy SSH command" iconOnly /></div></span></div>}
             {currentTunnel.sshLastError && <div className="inline-alert">{currentTunnel.sshLastError}</div>}
@@ -313,8 +313,8 @@ export function TunnelDrawer({ tunnelId, tab, initialExpandEnrollmentId, initial
     <TunnelDeleteDialog open={deleteOpen} preflight={deletePreflight} loading={deletePreflightMutation.isPending} confirmationName={deleteName} onConfirmationNameChange={setDeleteName} ignoreCloudflareErrors={ignoreCloudflareErrors} onIgnoreCloudflareErrorsChange={setIgnoreCloudflareErrors} onClose={() => { setDeleteOpen(false); setDeletePreflight(null); setDeleteName(""); setIgnoreCloudflareErrors(false); }} onConfirm={() => deleteTunnel.mutate()} deleting={deleteTunnel.isPending} />
     <RouteWafDialog tunnel={currentTunnel ?? null} route={wafRoute} onClose={() => setWafRoute(null)} />
     {currentTunnel && <EnableSshDialog tunnel={currentTunnel} open={enableSshOpen} onClose={() => setEnableSshOpen(false)} />}
-    {currentTunnel && <TroubleshootDialog tunnel={currentTunnel} open={troubleshootOpen} onClose={() => setTroubleshootOpen(false)} onManageWaf={isAdmin ? (route) => { setTroubleshootOpen(false); setWafRoute(route); } : null} />}
-    <ReassignZoneDialog open={reassigningZone} currentZoneId={currentTunnel?.zoneId ?? null} onClose={() => setReassigningZone(false)} onConfirm={(zoneId) => reassignZone.mutate(zoneId)} submitting={reassignZone.isPending} />
+    {currentTunnel && <TroubleshootDialog tunnel={currentTunnel} open={troubleshootOpen} onClose={() => setTroubleshootOpen(false)} onManageWaf={fullAccess ? (route) => { setTroubleshootOpen(false); setWafRoute(route); } : null} />}
+    <ReassignZoneDialog open={reassigningZone} tunnelId={tunnelId} onClose={() => setReassigningZone(false)} onConfirm={(zoneId) => reassignZone.mutate(zoneId)} submitting={reassignZone.isPending} />
     {currentTunnel && <UpgradeDialog open={upgradeComponent !== null} single tunnels={[currentTunnel]} initialComponent={upgradeComponent ?? "command_agent"} onClose={() => setUpgradeComponent(null)} />}
     <TunnelVariablesModal tunnel={currentTunnel ?? null} open={tunnelVariablesOpen} onClose={() => setTunnelVariablesOpen(false)} />
     </>
@@ -394,15 +394,13 @@ function UnenrollDialog({ enrollment, commandAgent, automatic, onAutomaticChange
   </Modal>;
 }
 
-function ReassignZoneDialog({ open, currentZoneId, onClose, onConfirm, submitting }: { open: boolean; currentZoneId: string | null; onClose: () => void; onConfirm: (zoneId: string) => void; submitting: boolean }) {
+function ReassignZoneDialog({ open, tunnelId, onClose, onConfirm, submitting }: { open: boolean; tunnelId: string | null; onClose: () => void; onConfirm: (zoneId: string) => void; submitting: boolean }) {
   const [zoneId, setZoneId] = useState("");
-  const { data } = useQuery({ queryKey: ["accounts"], queryFn: () => api.get<{ accounts: CloudflareAccount[] }>("/api/accounts"), enabled: open });
+  const { data } = useQuery({ queryKey: ["tunnel-zones", tunnelId], queryFn: () => api.get<{ zones: Array<{ id: string; name: string; accountName: string; tunnelCount: number; softTunnelLimit: number }> }>(`/api/tunnels/${tunnelId}/zones`), enabled: open && Boolean(tunnelId) });
   useEffect(() => { if (open) setZoneId(""); }, [open]);
   const zoneOptions = [
     { value: "", label: "Select account / zone" },
-    ...(data?.accounts.flatMap((account) => account.zones
-      .filter((zone) => account.status === "active" && zone.status === "active" && zone.id !== currentZoneId)
-      .map((zone) => ({ value: zone.id, label: `${account.name} / ${zone.name} · ${zone.tunnelCount}/${zone.softTunnelLimit}` }))) ?? [])
+    ...(data?.zones.map((zone) => ({ value: zone.id, label: `${zone.accountName} / ${zone.name} · ${zone.tunnelCount}/${zone.softTunnelLimit}` })) ?? [])
   ];
   return <Modal open={open} title="Change account/zone" onClose={onClose}>
     <div className="form-stack">

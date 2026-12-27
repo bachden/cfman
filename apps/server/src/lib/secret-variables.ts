@@ -31,6 +31,19 @@ export function withoutSecretValues(variables: ExecutionVariables, secrets: Iter
   return Object.fromEntries(Object.entries(variables).map(([name, value]) => [name, hidden.has(name.toUpperCase()) ? "" : value]));
 }
 
+/**
+ * An update by someone who cannot read secrets. They were shown an empty value,
+ * so sending that back means unchanged, and they cannot take the mark off,
+ * which would show them the value. Replacing or removing one is up to them.
+ */
+export function keepSecrets(stored: ExecutionVariables, marked: string[], update: z.infer<typeof variablesUpdateSchema>): z.infer<typeof variablesUpdateSchema> {
+  const values = new Map(marked.map((name) => [name.toUpperCase(), stored[name] ?? ""]));
+  return {
+    variables: Object.fromEntries(Object.entries(update.variables).map(([name, value]) => [name, value || (values.get(name.toUpperCase()) ?? "")])),
+    ...(update.secrets ? { secrets: [...update.secrets, ...marked] } : {})
+  };
+}
+
 const TABLES = { account: "cloudflare_accounts", zone: "zones", tunnel: "tunnels", computer: "enrollments" } as const;
 const TUNNELS_IN_SCOPE: Record<Exclude<VariableSource, "built-in">, string> = {
   global: "$1::text IS NULL",
@@ -44,11 +57,14 @@ export async function saveScopeVariables(
   client: PoolClient,
   scope: keyof typeof TABLES,
   id: string,
-  update: z.infer<typeof variablesUpdateSchema>
+  requested: z.infer<typeof variablesUpdateSchema>,
+  fromStaff = false
 ): Promise<{ variables: ExecutionVariables; secrets: string[] }> {
   const table = TABLES[scope];
-  const current = await client.query(`SELECT secret_variables FROM ${table} WHERE id = $1 FOR UPDATE`, [id]);
-  const secrets = nextSecrets(current.rows[0]?.secret_variables ?? [], update);
+  const current = await client.query(`SELECT execution_variables, secret_variables FROM ${table} WHERE id = $1 FOR UPDATE`, [id]);
+  const { execution_variables: stored = {}, secret_variables: marked = [] } = current.rows[0] ?? {};
+  const update = fromStaff ? keepSecrets(stored, marked, requested) : requested;
+  const secrets = nextSecrets(marked, update);
   await client.query(`UPDATE ${table} SET execution_variables = $1, secret_variables = $2, updated_at = now() WHERE id = $3`, [update.variables, secrets, id]);
   await maskHistory(client, scope, id, update.variables, secrets);
   return { variables: update.variables, secrets };

@@ -140,11 +140,13 @@ export async function requireAutomationView(request: FastifyRequest, reply: Fast
   if (!(await permissionsOf(request.authUser)).viewAutomation) await reply.code(403).send({ error: "Only an administrator can do this" });
 }
 
-/** Owner, admin, or staff who maintain machines and can operate the tunnel in the path. */
+/** Owner, admin, or staff who have Full access to the tunnel in the path, or Operate and the maintenance permission. */
 export async function requireMaintenance(request: FastifyRequest, reply: FastifyReply): Promise<void> {
   await requireTunnelAccess("operate")(request, reply);
   if (reply.sent || !request.authUser) return;
-  if (!(await permissionsOf(request.authUser)).maintain) await reply.code(403).send({ error: "This needs the maintenance permission. Ask an administrator" });
+  const { id = "" } = request.params as { id?: string };
+  if (await tunnelAccessLevel(request.authUser, id) !== "full" && !(await permissionsOf(request.authUser)).maintain) await reply.code(403).send({ error: MAINTENANCE_ERROR });
 }
 
+export const MAINTENANCE_ERROR = "This needs Full access to the tunnel, or Operate access and the maintenance permission. Ask an administrator";
 export const accessError = (needed: AccessLevel) => `This needs ${needed === "full" ? "Full" : "Operate"} access to the tunnel. Ask an administrator`;

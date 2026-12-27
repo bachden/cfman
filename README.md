@@ -168,9 +168,9 @@ Each tunnel is given at one of three levels, and each level includes the ones be
 | --- | --- |
 | View | See its state and routes, refresh and verify it, and read its execution history, output and argument values included. |
 | Operate | Run approved scripts, alone or in bulk, read the variables that apply to it, and cancel the runs they started. |
-| Full | Run inline scripts and their own unapproved versions, transfer files, open browser RDP or SSH, and cancel any run. This is control of the machine. |
+| Full | Everything except deleting the tunnel: run inline scripts and their own unapproved versions, cancel any run, transfer files, open browser RDP or SSH, enroll and unenroll machines, edit connectivity, WAF, and variables, and maintain it. This is control of the machine. |
 
-No level lets staff add, delete, enroll, or reconfigure tunnels. Do not give Full on the machine cfman runs on: it is control of cfman.
+No level lets staff add or delete tunnels. With Full they can change the zone of an unenrolled tunnel within its account; only an admin can move it to another account. Secret variables stay unreadable at every level, but Full can replace or remove those of the tunnel. Do not give Full on the machine cfman runs on: it is control of cfman.
 
 Browser RDP and SSH are guarded by Cloudflare Access, which knows people by email. Set the email of a staff member under **Users**, and cfman lets them in to the tunnels they have at Full access, and to no other:
 
@@ -197,7 +197,7 @@ Three more permissions are given per staff member, under **Users → Permissions
 
 | Permission | Staff can |
 | --- | --- |
-| Maintain tunnels | Upgrade the command agent and `cloudflared`, retry RDP and SSH, and issue diagnostic commands, on tunnels they have at Operate or Full. |
+| Maintain tunnels | Upgrade the command agent and `cloudflared`, retry RDP and SSH, and issue diagnostic commands, on tunnels they have at Operate. Full includes this. |
 | View automation | Read every automation rule, its script, and the output of its runs, which may concern tunnels they were not given. Changing and running rules stays with admins. |
 | Change files | Write in the folders listed for them, or in the whole store. Staff added before this permission existed keep the whole store until an admin lowers it. |
 
